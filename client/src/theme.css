@@ -1,0 +1,89 @@
+@import url('https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap');
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 38px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 42px;
+  --font-book: "Amiri", "IBM Plex Sans Arabic", serif;
+  --font-ui: "IBM Plex Sans Arabic", system-ui, sans-serif;
+}
+
+:root {
+  color-scheme: dark;
+  --bg: #17122b;
+  --bg-deep: #100c20;
+  --surface: #221c3d;
+  --surface-2: #2a2347;
+  --text: #f2edff;
+  --dim: #a79ec4;
+  --border: #38305c;
+  --accent: #dfaf4e;
+  --on-accent: #241a02;
+  --violet: #9a8cdb;
+  --page: #faf6ec;
+  --page-text: #2b2118;
+  --page-dim: #7a6a55;
+  --radius: 14px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17122b;
+    --surface: #221c3d;
+    --text: #f2edff;
+    --dim: #a79ec4;
+    --border: #38305c;
+    --accent: #dfaf4e;
+    --on-accent: #241a02;
+  }
+}
+
+html {
+  font-family: var(--font-ui);
+}
+
+.font-book {
+  font-family: var(--font-book);
+}
+
+/* Phone tap targets: at least 32px tall. */
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+}
+
+/* Gentle shimmer for the "writing" state */
+@keyframes quill-pulse {
+  0%, 100% { opacity: 0.35; transform: translateY(0); }
+  50% { opacity: 1; transform: translateY(-3px); }
+}
+.quill-dot {
+  animation: quill-pulse 1.2s ease-in-out infinite;
+}
+.quill-dot:nth-child(2) { animation-delay: 0.2s; }
+.quill-dot:nth-child(3) { animation-delay: 0.4s; }
+
+@media (prefers-reduced-motion: reduce) {
+  .quill-dot { animation: none; }
+}

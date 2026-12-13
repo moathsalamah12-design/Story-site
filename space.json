@@ -1,0 +1,8 @@
+{
+  "description": "A story website where a user enters an idea and the site turns it into a book.",
+  "entry": "client/dist/index.html",
+  "name": "موقع قصص",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "mwq-qss"
+}
