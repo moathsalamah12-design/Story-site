@@ -1,4 +1,6 @@
 // Drizzle schema for this space: user-created story books and their chapters.
+// Books carry a generated cover image (blob key + the scene prompt it was
+// drawn from); each chapter carries its own generated illustration the same way.
 
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
@@ -12,6 +14,8 @@ export const books = sqliteTable("books", {
   heroName: text("hero_name"),
   setting: text("setting"),
   charactersJson: text("characters_json").notNull().default("[]"),
+  coverBlobKey: text("cover_blob_key"),
+  coverPrompt: text("cover_prompt"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -23,4 +27,6 @@ export const chapters = sqliteTable("chapters", {
   position: integer("position").notNull(),
   title: text("title").notNull(),
   content: text("content").notNull(),
+  imageBlobKey: text("image_blob_key"),
+  imagePrompt: text("image_prompt"),
 });

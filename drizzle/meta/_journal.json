@@ -15,6 +15,13 @@
       "when": 1797173733871,
       "tag": "0002_books_and_chapters",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797245641158,
+      "tag": "0003_book_and_chapter_images",
+      "breakpoints": true
     }
   ]
 }
