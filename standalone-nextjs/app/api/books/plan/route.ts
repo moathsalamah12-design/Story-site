@@ -83,6 +83,7 @@ ${setting ? `المكان والزمان: ${setting}` : ""}
         language,
         characters: (plan.characters ?? []).slice(0, 12),
         chapter_count: chapters.length,
+        planned_chapters: chapters.length,
         length: lengthKey,
         min_words: length.minWords,
         max_words: length.maxWords,

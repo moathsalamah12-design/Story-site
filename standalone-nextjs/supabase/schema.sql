@@ -40,6 +40,7 @@ create table if not exists public.books (
   length text not null default 'short' check (length in ('short', 'medium', 'long')),
   min_words int not null default 15000,
   max_words int not null default 35000,
+  planned_chapters int,
   status text not null default 'writing' check (status in ('writing', 'done')),
   created_at timestamptz not null default now()
 );
@@ -47,6 +48,7 @@ create table if not exists public.books (
 alter table public.books add column if not exists length text not null default 'short';
 alter table public.books add column if not exists min_words int not null default 15000;
 alter table public.books add column if not exists max_words int not null default 35000;
+alter table public.books add column if not exists planned_chapters int;
 alter table public.books drop constraint if exists books_chapter_count_check;
 alter table public.books add constraint books_chapter_count_check check (chapter_count between 1 and 60);
 create index if not exists books_user_created on public.books (user_id, created_at desc);

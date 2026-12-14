@@ -111,11 +111,14 @@ export default function BookPage() {
           </>
         )}
 
+        <p className="muted" dir="rtl">
+          {words.toLocaleString("ar-EG")} كلمة{book.min_words ? ` من هدف ${book.min_words.toLocaleString("ar-EG")} – ${(book.max_words ?? 0).toLocaleString("ar-EG")}` : ""}
+        </p>
         {book.status === "writing" && (
           <div dir="rtl">
             <div className="progress"><div style={{ width: `${(done / total) * 100}%` }} /></div>
             <p className="muted">
-              {writing ? `✍️ جاري كتابة الفصل ${done + 1} من ${total}... (الفصل الطويل قد ياخذ دقائق، خلّ الصفحة مفتوحة)` : `اكتمل ${done} من ${total} فصول`} · {words.toLocaleString("ar-EG")} كلمة{book.min_words ? ` من هدف ${book.min_words.toLocaleString("ar-EG")} – ${(book.max_words ?? 0).toLocaleString("ar-EG")}` : ""}
+              {writing ? `✍️ جاري كتابة الفصل ${done + 1} من ${total}... (الفصل الطويل قد ياخذ دقائق، خلّ الصفحة مفتوحة)` : `اكتمل ${done} من ${total} فصول`}
             </p>
           </div>
         )}
