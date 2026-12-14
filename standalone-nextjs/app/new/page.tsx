@@ -13,7 +13,7 @@ export default function NewStory() {
   const [idea, setIdea] = useState("");
   const [genre, setGenre] = useState("");
   const [audience, setAudience] = useState("");
-  const [chapters, setChapters] = useState(5);
+  const [length, setLength] = useState("short");
   const [hero, setHero] = useState("");
   const [setting, setSetting] = useState("");
   const [language, setLanguage] = useState("ar");
@@ -30,7 +30,7 @@ export default function NewStory() {
     setBusy(true);
     try {
       const { id } = await apiPost<{ id: string }>("/api/books/plan", {
-        idea, genre, audience, chapters, hero, setting, language,
+        idea, genre, audience, length, hero, setting, language,
       });
       router.push(`/book/${id}`);
     } catch (err) {
@@ -68,11 +68,11 @@ export default function NewStory() {
           </select>
         </div>
         <div>
-          <label htmlFor="chapters">عدد الفصول</label>
-          <select id="chapters" className="field" value={chapters} onChange={(e) => setChapters(Number(e.target.value))}>
-            <option value={3}>3 فصول</option>
-            <option value={5}>5 فصول</option>
-            <option value={7}>7 فصول</option>
+          <label htmlFor="length">طول القصة</label>
+          <select id="length" className="field" value={length} onChange={(e) => setLength(e.target.value)}>
+            <option value="short">قصة قصيرة (15,000 – 35,000 كلمة)</option>
+            <option value="medium">رواية متوسطة (35,000 – 55,000 كلمة)</option>
+            <option value="long">رواية كاملة (55,000 – 150,000 كلمة)</option>
           </select>
         </div>
         <div>

@@ -25,7 +25,14 @@ export async function POST(req: Request) {
     const hero = clean(body.hero, 200);
     const setting = clean(body.setting, 300);
     const language = body.language === "en" ? "en" : "ar";
-    const chapterCount = [3, 5, 7].includes(Number(body.chapters)) ? Number(body.chapters) : 5;
+    const LENGTHS: Record<string, { chapters: number; minWords: number; maxWords: number; label: string }> = {
+      short: { chapters: 10, minWords: 15000, maxWords: 35000, label: "قصة قصيرة" },
+      medium: { chapters: 16, minWords: 35000, maxWords: 55000, label: "رواية متوسطة" },
+      long: { chapters: 30, minWords: 55000, maxWords: 150000, label: "رواية كاملة" },
+    };
+    const lengthKey = typeof body.length === "string" && body.length in LENGTHS ? body.length : "short";
+    const length = LENGTHS[lengthKey];
+    const chapterCount = length.chapters;
     if (idea.length < 10) throw new HttpError(400, "اكتب فكرة القصة بشكل أوضح (10 أحرف على الأقل)");
 
     // الحد اليومي حسب الباقة
@@ -48,7 +55,7 @@ ${genre ? `النوع: ${genre}` : ""}
 ${audience ? `الجمهور: ${audience}` : ""}
 ${hero ? `أسماء الأبطال: ${hero}` : "اختر أسماء أبطال مناسبة لأجواء القصة."}
 ${setting ? `المكان والزمان: ${setting}` : ""}
-عدد الفصول: ${chapterCount} بالضبط.
+طول الكتاب: ${length.label} بين ${length.minWords} و${length.maxWords} كلمة، موزعة على ${chapterCount} فصلًا بالضبط.
 
 أرجع JSON فقط بهذا الشكل، وكل النصوص باللغة ${langName}:
 {
@@ -76,6 +83,9 @@ ${setting ? `المكان والزمان: ${setting}` : ""}
         language,
         characters: (plan.characters ?? []).slice(0, 12),
         chapter_count: chapters.length,
+        length: lengthKey,
+        min_words: length.minWords,
+        max_words: length.maxWords,
         status: "writing",
       })
       .select("id")

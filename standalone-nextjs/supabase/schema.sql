@@ -36,7 +36,10 @@ create table if not exists public.books (
   setting text not null default '',
   language text not null default 'ar' check (language in ('ar', 'en')),
   characters jsonb not null default '[]',
-  chapter_count int not null check (chapter_count between 1 and 20),
+  chapter_count int not null check (chapter_count between 1 and 60),
+  length text not null default 'short' check (length in ('short', 'medium', 'long')),
+  min_words int not null default 15000,
+  max_words int not null default 35000,
   status text not null default 'writing' check (status in ('writing', 'done')),
   created_at timestamptz not null default now()
 );
