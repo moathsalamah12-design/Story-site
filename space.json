@@ -1,5 +1,5 @@
 {
-  "description": "A story website where a user enters an idea and the site turns it into a book.",
+  "description": "A story website where a user enters a story idea in Arabic and the site turns it into a complete book with chapters, characters, a summary, a generated cover, and chapter images, saved in a personal library.",
   "entry": "client/dist/index.html",
   "name": "موقع قصص",
   "platformVersion": 33,

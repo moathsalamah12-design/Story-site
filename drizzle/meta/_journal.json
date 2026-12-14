@@ -5,22 +5,29 @@
     {
       "idx": 0,
       "version": "6",
-      "when": 1797173733871,
+      "when": 1797249984230,
       "tag": "0001_initial",
       "breakpoints": true
     },
     {
       "idx": 1,
       "version": "6",
-      "when": 1797173733871,
-      "tag": "0002_books_and_chapters",
+      "when": 1797249984230,
+      "tag": "0002_story_site_accounts_books_chapters",
       "breakpoints": true
     },
     {
       "idx": 2,
       "version": "6",
-      "when": 1797245641158,
-      "tag": "0003_book_and_chapter_images",
+      "when": 1797250975248,
+      "tag": "0003_three_plans_publishing_points",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797251355480,
+      "tag": "0004_invite_group_manual_writing",
       "breakpoints": true
     }
   ]

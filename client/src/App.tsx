@@ -1,1044 +1,3498 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  BookOpen,
-  Check,
-  ChevronRight,
-  Download,
-  Feather,
-  ImagePlus,
-  Library,
-  Loader2,
-  Plus,
-  RefreshCw,
-  Sparkles,
-  Trash2,
-  Users,
-} from "lucide-react";
 import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
+import { buildBookPdf } from "./pdf";
 
 const FIELDS = actionFields<typeof Actions>();
 
-type BookSummary = ApiResponse<typeof api, "listBooks">["books"][number];
-type BookDetail = NonNullable<ApiResponse<typeof api, "getBook">["book"]>;
-type NameCast = ApiResponse<typeof api, "suggestNames">["casts"][number];
-type ChosenCharacter = { name: string; role?: string };
+type User = ApiResponse<typeof api, "me">["user"];
+type Book = ApiResponse<typeof api, "listBooks">["books"][number];
+type ChapterMeta = ApiResponse<typeof api, "getBook">["chapters"][number];
+type NameSet = ApiResponse<typeof api, "suggestNames">["sets"][number];
 
-const GENRES = [
-  "تلقائي",
-  "مغامرات",
-  "خيال",
-  "رعب وغموض",
-  "رومانسية",
-  "خيال علمي",
-  "أطفال",
-  "كوميديا",
-  "دراما",
-] as const;
+const fmt = (n: number) => n.toLocaleString("ar-EG");
 
-const AUDIENCES = ["الجميع", "أطفال", "ناشئة", "كبار"] as const;
-
-const LENGTHS = [
-  { value: "short", label: "قصير · ٣ فصول" },
-  { value: "medium", label: "متوسط · ٥ فصول" },
-  { value: "long", label: "طويل · ٧ فصول" },
-] as const;
-
-const IDEA_SUGGESTIONS = [
-  "قطّ صغير يبحث عن القمر الذي اختفى من السماء",
-  "ساعة قديمة في سوق عتيق تعيد من يلمسها إلى الماضي",
-  "روبوت وحيد يتعلّم زراعة الورد على كوكب مهجور",
-  "قرية ساحلية يظهر فيها حوت يغنّي كل فجر",
-  "طالب يكتشف بابًا سريًا في مكتبة الجامعة يقود إلى عوالم أخرى",
-];
-
-// Fallback cover palettes for books whose generated cover is missing
-// (older books, or a drawing that failed) — each genre its own colours.
-const COVER_STYLES: Record<string, { bg: string; band: string; ink: string; ornament: string }> = {
-  مغامرات: { bg: "#14532d", band: "#dfaf4e", ink: "#f5f0dc", ornament: "✦" },
-  خيال: { bg: "#3b1470", band: "#9a8cdb", ink: "#efeaff", ornament: "☾" },
-  "رعب وغموض": { bg: "#1c1c22", band: "#8f2d3c", ink: "#e8e4da", ornament: "♱" },
-  غموض: { bg: "#1c1c22", band: "#8f2d3c", ink: "#e8e4da", ornament: "♱" },
-  رومانسية: { bg: "#6d1f3c", band: "#e8a0b4", ink: "#fdeef2", ornament: "❀" },
-  "خيال علمي": { bg: "#0b3550", band: "#4ecdc4", ink: "#e2f5f3", ornament: "✧" },
-  أطفال: { bg: "#b4551f", band: "#ffd166", ink: "#fff7e6", ornament: "★" },
-  كوميديا: { bg: "#8a6d1a", band: "#ffe066", ink: "#fffbe8", ornament: "☺" },
-  دراما: { bg: "#37474f", band: "#b0bec5", ink: "#eceff1", ornament: "❦" },
+type Plan = User["plan"];
+const PLAN_INFO: Record<Plan, { name: string }> = {
+  free: { name: "الباقة المجانية" },
+  plus: { name: "باقة النشر" },
+  pro: { name: "باقة النجوم ⭐" },
 };
-const DEFAULT_COVER = { bg: "#2a2347", band: "#dfaf4e", ink: "#f2edff", ornament: "✦" };
-
-function coverStyle(genre: string) {
-  for (const key of Object.keys(COVER_STYLES)) {
-    if (genre.includes(key)) return COVER_STYLES[key] ?? DEFAULT_COVER;
+async function copyText(text: string, notify: (msg: string) => void, doneMsg: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    notify(doneMsg);
+  } catch {
+    notify(`انسخ هذا يدويًا: ${text}`);
   }
-  return DEFAULT_COVER;
 }
 
-function BookCover({ book, large }: { book: BookSummary | BookDetail; large?: boolean }) {
-  const style = coverStyle(book.genre);
-  const chapterCount = "chapterCount" in book ? book.chapterCount : book.chapters.length;
+const BOOST_OPTIONS = [
+  { days: 3 as const, cost: 30 },
+  { days: 7 as const, cost: 60 },
+  { days: 30 as const, cost: 200 },
+];
 
-  // Generated cover illustration with the title laid over it like a real book.
-  if (book.coverUrl) {
-    return (
-      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-md shadow-[0_10px_24px_rgba(0,0,0,0.45)]">
-        <img
-          src={book.coverUrl}
-          alt={`غلاف كتاب ${book.title}`}
-          className="absolute inset-0 h-full w-full object-cover"
-          loading="lazy"
-        />
-        <div className="absolute inset-y-0 right-0 w-[5%] bg-black/25" aria-hidden="true" />
+const QUOTES = [
+  "كل كتابٍ بحرٌ صغير، وكل قارئٍ غوّاصٌ يبحث عن لؤلؤته.",
+  "حين تغرق الكتب، تطفو الحكايات.",
+  "اكتب قصتك كما لو أن البحر يقرأها أولًا.",
+  "في أعماق كل فكرةٍ صغيرة، روايةٌ تنتظر من يوقظها.",
+  "النجوم لا تُضيء الطريق فحسب، بل تذكّرك أن الحكاية أكبر منك.",
+  "بعض الكتب لا تُقرأ، بل يُغاص فيها.",
+  "الفصل الأول موجة، وما بعده محيط.",
+  "من يملك فكرةً واحدة صادقة، يملك بداية مكتبة كاملة.",
+  "الحبر ماءٌ آخر، والصفحة شاطئه الأول.",
+  "لا تخف من الغرق في قصتك؛ الغرق هنا بداية الطفو.",
+  "كل بطلٍ كان يومًا سطرًا خائفًا في دفتر أحدهم.",
+  "الشمس تشرق على القصص التي تجرؤ أن تُروى.",
+  "بين أول كلمة وآخر كلمة، عمرٌ كامل يعيشه آخرون.",
+  "المكتبة بحرٌ من ورق، وأنت قبطانها الوحيد.",
+];
+
+function pickQuote(): string {
+  const last = localStorage.getItem("qss-last-quote");
+  let idx = Math.floor(Math.random() * QUOTES.length);
+  if (QUOTES[idx] === last) idx = (idx + 1) % QUOTES.length;
+  const quote = QUOTES[idx] ?? QUOTES[0] ?? "";
+  localStorage.setItem("qss-last-quote", quote);
+  return quote;
+}
+
+const TIERS = [
+  { key: "short", label: "قصة قصيرة", min: 15000, max: 35000, def: 17000 },
+  { key: "medium", label: "رواية متوسطة", min: 35000, max: 55000, def: 38000 },
+  { key: "full", label: "رواية كاملة", min: 55000, max: 150000, def: 60000 },
+] as const;
+type TierKey = (typeof TIERS)[number]["key"];
+
+const GENRES = [
+  "",
+  "فانتازيا",
+  "خيال علمي",
+  "غموض وتشويق",
+  "رعب",
+  "رومانسي",
+  "تاريخي",
+  "مغامرات",
+  "دراما",
+  "كوميدي",
+  "أطفال",
+];
+const AUDIENCES = ["", "أطفال", "يافعون", "شباب", "بالغون", "الجميع"];
+
+/* ---------------- cinematic scene: sinking books ---------------- */
+
+const BOOK_SHAPES = [
+  { left: "4%", size: 54, dur: 38, delay: -6, tilt: -10, sway: 22, color: "#0e4d73", opacity: 0.5 },
+  { left: "14%", size: 34, dur: 30, delay: -19, tilt: 8, sway: -16, color: "#c9a24b", opacity: 0.42 },
+  { left: "24%", size: 72, dur: 46, delay: -28, tilt: -6, sway: 26, color: "#123f5e", opacity: 0.4 },
+  { left: "38%", size: 28, dur: 26, delay: -11, tilt: 12, sway: 14, color: "#7fb8d8", opacity: 0.45 },
+  { left: "52%", size: 60, dur: 42, delay: -33, tilt: -12, sway: -22, color: "#0a3552", opacity: 0.46 },
+  { left: "66%", size: 36, dur: 32, delay: -4, tilt: 7, sway: 18, color: "#b5654a", opacity: 0.4 },
+  { left: "78%", size: 80, dur: 50, delay: -22, tilt: -8, sway: -26, color: "#0e4d73", opacity: 0.36 },
+  { left: "89%", size: 42, dur: 34, delay: -15, tilt: 10, sway: 16, color: "#e8c476", opacity: 0.4 },
+  { left: "95%", size: 26, dur: 24, delay: -8, tilt: -14, sway: -12, color: "#9fd3ef", opacity: 0.5 },
+];
+
+const BUBBLES = [
+  { left: "8%", size: 10, dur: 17, delay: -3, sway: 14 },
+  { left: "19%", size: 6, dur: 13, delay: -8, sway: -10 },
+  { left: "33%", size: 13, dur: 21, delay: -14, sway: 18 },
+  { left: "47%", size: 7, dur: 15, delay: -5, sway: -14 },
+  { left: "59%", size: 11, dur: 19, delay: -11, sway: 12 },
+  { left: "72%", size: 6, dur: 12, delay: -2, sway: -8 },
+  { left: "84%", size: 14, dur: 23, delay: -17, sway: 20 },
+  { left: "93%", size: 8, dur: 16, delay: -7, sway: -12 },
+];
+
+const STARS = [
+  { left: "6%", top: "9%", size: 3, delay: 0 },
+  { left: "18%", top: "16%", size: 2, delay: 0.7 },
+  { left: "31%", top: "7%", size: 3, delay: 1.3 },
+  { left: "46%", top: "13%", size: 2, delay: 0.4 },
+  { left: "58%", top: "6%", size: 3, delay: 1.8 },
+  { left: "70%", top: "15%", size: 2, delay: 1.1 },
+  { left: "82%", top: "8%", size: 3, delay: 0.2 },
+  { left: "92%", top: "18%", size: 2, delay: 1.5 },
+];
+
+function BookGlyph({ size, color }: { size: number; color: string }) {
+  return (
+    <svg width={size} height={size * 1.35} viewBox="0 0 60 81" aria-hidden="true">
+      <rect x="4" y="3" width="52" height="75" rx="4" fill={color} />
+      <rect x="10" y="3" width="4" height="75" fill="rgba(0,0,0,0.35)" />
+      <rect x="20" y="14" width="28" height="3" rx="1.5" fill="rgba(255,255,255,0.55)" />
+      <rect x="20" y="22" width="22" height="3" rx="1.5" fill="rgba(255,255,255,0.35)" />
+      <rect x="20" y="58" width="28" height="10" rx="2" fill="none" stroke="rgba(255,255,255,0.4)" />
+      <path d="M4 74 Q30 68 56 74 L56 78 Q30 72 4 78 Z" fill="rgba(255,250,235,0.85)" />
+    </svg>
+  );
+}
+
+function Scene({ theme }: { theme: "night" | "day" }) {
+  return (
+    <div className="pointer-events-none fixed inset-0 overflow-hidden" aria-hidden="true">
+      <div
+        className="absolute inset-0"
+        style={{
+          background:
+            theme === "night"
+              ? "linear-gradient(180deg, #0a3a56 0%, #06283d 34%, #03141f 78%, #020c13 100%)"
+              : "linear-gradient(180deg, #8fd0f5 0%, #bfe6fb 38%, #dff3fe 78%, #eef9ff 100%)",
+        }}
+      />
+      {theme === "night" ? (
+        <>
+          {STARS.map((s, i) => (
+            <span
+              key={i}
+              className="star-dot"
+              style={{
+                left: s.left,
+                top: s.top,
+                width: s.size,
+                height: s.size,
+                animationDelay: `${s.delay}s`,
+              }}
+            />
+          ))}
+          <div
+            className="absolute rounded-full"
+            style={{
+              left: "7%",
+              top: "5%",
+              width: 54,
+              height: 54,
+              background: "radial-gradient(circle at 38% 36%, #ffffff, #cfe6f5 62%, #9fc6de)",
+              boxShadow: "0 0 44px 14px rgba(210,235,255,0.4)",
+            }}
+          />
+        </>
+      ) : (
         <div
-          className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-[10%] pb-[8%] pt-[26%] text-center text-white"
+          className="sun-disc absolute rounded-full"
+          style={{ left: "6%", top: "4.5%", width: 74, height: 74 }}
+        />
+      )}
+      <div className="light-ray" style={{ left: "16%", width: 130 }} />
+      <div className="light-ray" style={{ left: "46%", width: 190, animationDelay: "-4s" }} />
+      <div className="light-ray" style={{ left: "74%", width: 110, animationDelay: "-7s" }} />
+      {BOOK_SHAPES.map((b, i) => (
+        <div
+          key={i}
+          className="sinking-book"
+          style={
+            {
+              left: b.left,
+              animationDuration: `${b.dur}s`,
+              animationDelay: `${b.delay}s`,
+              "--tilt": `${b.tilt}deg`,
+              "--sway": `${b.sway}px`,
+              "--book-opacity": theme === "day" ? b.opacity + 0.18 : b.opacity,
+            } as React.CSSProperties
+          }
+        >
+          <BookGlyph size={b.size} color={b.color} />
+        </div>
+      ))}
+      {theme === "night" &&
+        BUBBLES.map((b, i) => (
+          <span
+            key={i}
+            className="bubble"
+            style={
+              {
+                left: b.left,
+                width: b.size,
+                height: b.size,
+                animationDuration: `${b.dur}s`,
+                animationDelay: `${b.delay}s`,
+                "--sway": `${b.sway}px`,
+              } as React.CSSProperties
+            }
+          />
+        ))}
+      <div
+        className="absolute inset-x-0 bottom-0 h-40"
+        style={{
+          background:
+            theme === "night"
+              ? "linear-gradient(180deg, transparent, rgba(1,8,13,0.85))"
+              : "linear-gradient(180deg, transparent, rgba(255,255,255,0.55))",
+        }}
+      />
+    </div>
+  );
+}
+
+function QuoteBanner({ quote }: { quote: string }) {
+  return (
+    <figure className="fade-rise mx-auto max-w-2xl px-4 pt-8 text-center">
+      <div className="mb-2 text-lg" style={{ color: "var(--accent)" }} aria-hidden="true">
+        ❦
+      </div>
+      <blockquote
+        className="text-2xl leading-relaxed font-bold sm:text-3xl"
+        style={{ fontFamily: "var(--font-serif)", color: "var(--text)" }}
+      >
+        «{quote}»
+      </blockquote>
+    </figure>
+  );
+}
+
+function ProgressBar({ value, max, label }: { value: number; max: number; label: string }) {
+  const pct = Math.min(100, Math.round((value / Math.max(1, max)) * 100));
+  return (
+    <div>
+      <div className="mb-1 flex items-center justify-between text-sm" style={{ color: "var(--dim)" }}>
+        <span>{label}</span>
+        <span>
+          {fmt(value)} / {fmt(max)} كلمة ({fmt(pct)}٪)
+        </span>
+      </div>
+      <div
+        className="h-3 overflow-hidden rounded-full"
+        style={{ background: "color-mix(in srgb, var(--sea) 25%, transparent)" }}
+        role="progressbar"
+        aria-valuenow={pct}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-label={label}
+      >
+        <div
+          className="h-full rounded-full transition-all duration-700"
+          style={{
+            width: `${pct}%`,
+            background: "linear-gradient(90deg, var(--sea), var(--accent))",
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function FullPageImage({
+  url,
+  alt,
+  caption,
+  watermark,
+}: {
+  url: string | null;
+  alt: string;
+  caption?: string;
+  watermark?: boolean;
+}) {
+  return (
+    <div
+      className="relative w-full overflow-hidden rounded-[22px]"
+      style={{ aspectRatio: "3 / 4", background: "#06283d", boxShadow: "var(--shadow)" }}
+    >
+      {url ? (
+        <>
+          <img
+            src={url}
+            alt=""
+            aria-hidden="true"
+            className="absolute inset-0 h-full w-full scale-110 object-cover"
+            style={{ filter: "blur(26px) brightness(0.72)" }}
+          />
+          <img src={url} alt={alt} className="absolute inset-0 h-full w-full object-contain" />
+        </>
+      ) : (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center text-[#a8c8dc]">
+          <BookGlyph size={54} color="#0e4d73" />
+          <p>الصورة لم تُرسم بعد</p>
+        </div>
+      )}
+      {watermark && (
+        <div
+          className="pointer-events-none absolute inset-0 flex items-center justify-center"
           aria-hidden="true"
         >
-          <div className="text-[10px] tracking-wide text-white/80">{book.genre}</div>
-          <div className={`font-book font-bold leading-snug ${large ? "mt-1 text-3xl" : "mt-0.5 text-[17px]"}`}>
-            {book.title}
-          </div>
-          <div className="mt-1 text-[10px] text-white/75">{chapterCount} فصول</div>
+          <span
+            className="text-4xl font-bold whitespace-nowrap"
+            style={{
+              fontFamily: "var(--font-serif)",
+              color: "rgba(255,255,255,0.28)",
+              transform: "rotate(-24deg)",
+              textShadow: "0 2px 14px rgba(0,0,0,0.45)",
+            }}
+          >
+            موقع قصص
+          </span>
         </div>
+      )}
+      {caption && (
+        <div
+          className="absolute inset-x-0 bottom-0 px-5 pt-16 pb-5 text-center"
+          style={{ background: "linear-gradient(180deg, transparent, rgba(3,20,31,0.88))" }}
+        >
+          <p
+            className="text-2xl font-bold text-white"
+            style={{ fontFamily: "var(--font-serif)" }}
+          >
+            {caption}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------- auth ---------------- */
+
+function AuthScreen({
+  quote,
+  onAuthed,
+}: {
+  quote: string;
+  onAuthed: (token: string) => void;
+}) {
+  const [mode, setMode] = useState<"login" | "register">("login");
+  const [username, setUsername] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [password, setPassword] = useState("");
+  const [inviteCode, setInviteCode] = useState("");
+  const [error, setError] = useState("");
+
+  const submit = useMutation({
+    mutationFn: async () =>
+      mode === "register"
+        ? await api.register({
+            username: username.trim(),
+            displayName: displayName.trim(),
+            password,
+            inviteCode: inviteCode.trim(),
+          })
+        : await api.login({ username: username.trim(), password }),
+    onSuccess: (data) => onAuthed(data.token),
+    onError: (e) => setError(e instanceof Error ? e.message : "حدث خطأ، حاول مرة أخرى"),
+  });
+
+  const validate = () => {
+    if (username.trim().length < 3) return setError("اسم المستخدم ٣ أحرف على الأقل");
+    if (mode === "register" && !displayName.trim()) return setError("اكتب اسمك اللي بيظهر في الموقع");
+    if (password.length < 6) return setError("كلمة المرور ٦ أحرف على الأقل");
+    setError("");
+    submit.mutate();
+  };
+
+  return (
+    <main className="relative z-10 mx-auto w-full max-w-xl px-4 pb-16">
+      <QuoteBanner quote={quote} />
+      <div className="fade-rise mt-8 text-center" style={{ animationDelay: "0.12s" }}>
+        <h1
+          className="text-5xl font-bold"
+          style={{ fontFamily: "var(--font-serif)", color: "var(--text)" }}
+        >
+          موقع قصص
+        </h1>
+        <p className="mt-3 text-lg" style={{ color: "var(--dim)" }}>
+          اطرح فكرتك، ودع البحر يحوّلها إلى كتاب كامل بغلافه وفصوله وصوره.
+        </p>
+        <p className="mt-2 text-base" style={{ color: "var(--dim)" }}>
+          الباقة المجانية: ٣ قصص كل يوم، وتقدر تقرأ قصص الجميع المنشورة.
+        </p>
+      </div>
+
+      <section className="panel fade-rise mt-8 p-6" style={{ animationDelay: "0.22s" }}>
+        <div className="mb-5 grid grid-cols-2 gap-2" role="tablist" aria-label="تسجيل الدخول أو إنشاء حساب">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "login"}
+            className={mode === "login" ? "btn-cine px-4 py-2.5" : "btn-ghost px-4 py-2.5"}
+            onClick={() => setMode("login")}
+          >
+            تسجيل الدخول
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "register"}
+            className={mode === "register" ? "btn-cine px-4 py-2.5" : "btn-ghost px-4 py-2.5"}
+            onClick={() => setMode("register")}
+          >
+            حساب جديد
+          </button>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            validate();
+          }}
+          className="space-y-4"
+        >
+          {mode === "register" && (
+            <div>
+              <label htmlFor="displayName" className="mb-1 block font-semibold">
+                اسمك
+              </label>
+              <input
+                id="displayName"
+                {...FIELDS.register.displayName}
+                className="field"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="مثال: معاذ"
+                autoComplete="name"
+              />
+            </div>
+          )}
+          <div>
+            <label htmlFor="username" className="mb-1 block font-semibold">
+              اسم المستخدم
+            </label>
+            <input
+              id="username"
+              {...FIELDS.register.username}
+              className="field"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="مثال: moath"
+              autoComplete="username"
+              dir="ltr"
+              style={{ textAlign: "left" }}
+            />
+          </div>
+          <div>
+            <label htmlFor="password" className="mb-1 block font-semibold">
+              كلمة المرور
+            </label>
+            <input
+              id="password"
+              {...FIELDS.register.password}
+              type="password"
+              className="field"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="٦ أحرف على الأقل"
+              autoComplete={mode === "register" ? "new-password" : "current-password"}
+            />
+          </div>
+          {mode === "register" && (
+            <div>
+              <label htmlFor="inviteCode" className="mb-1 block font-semibold">
+                كود دعوة صديق (اختياري)
+              </label>
+              <input
+                id="inviteCode"
+                {...FIELDS.register.inviteCode}
+                className="field"
+                value={inviteCode}
+                onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                placeholder="إذا دعاك أحد، حط كوده هنا ويكسب نقاطًا"
+                dir="ltr"
+                style={{ textAlign: "left" }}
+              />
+            </div>
+          )}
+          {error && (
+            <p role="alert" className="rounded-xl bg-red-500/15 px-4 py-2.5 text-red-600 dark:text-red-300" style={{ color: "#e0655a" }}>
+              {error}
+            </p>
+          )}
+          <button type="submit" className="btn-cine w-full px-6 py-3.5 text-lg" disabled={submit.isPending}>
+            {submit.isPending
+              ? "لحظة…"
+              : mode === "register"
+                ? "أنشئ حسابي وابدأ الحكاية"
+                : "ادخل إلى مكتبتك"}
+          </button>
+        </form>
+      </section>
+    </main>
+  );
+}
+
+/* ---------------- create studio ---------------- */
+
+interface CharacterDraft {
+  name: string;
+  description: string;
+}
+
+export interface CreatePayload {
+  idea: string;
+  genre: string;
+  audience: string;
+  setting: string;
+  lengthTier: TierKey;
+  targetWords: number;
+  buildMode: "full" | "chapters";
+  showFaces: boolean;
+  group: boolean;
+  characters: CharacterDraft[];
+}
+
+function CreateStudio({
+  token,
+  user,
+  busy,
+  onCreate,
+  onNeedNames,
+}: {
+  token: string;
+  user: User;
+  busy: boolean;
+  onCreate: (payload: CreatePayload) => void;
+  onNeedNames: (payload: CreatePayload) => void;
+}) {
+  const [idea, setIdea] = useState("");
+  const [genre, setGenre] = useState("");
+  const [audience, setAudience] = useState("");
+  const [setting, setSetting] = useState("");
+  const [tier, setTier] = useState<TierKey>("short");
+  const [targetWords, setTargetWords] = useState(17000);
+  const [buildMode, setBuildMode] = useState<"full" | "chapters">("full");
+  const [showFaces, setShowFaces] = useState(false);
+  const [group, setGroup] = useState(false);
+  const [hero, setHero] = useState<CharacterDraft>({ name: "", description: "" });
+  const [extras, setExtras] = useState<CharacterDraft[]>([]);
+  const [error, setError] = useState("");
+
+  const tierInfo = TIERS.find((t) => t.key === tier) ?? TIERS[0];
+  const limitReached = user.todayCount >= user.dailyLimit;
+
+  const chooseTier = (key: TierKey) => {
+    setTier(key);
+    const info = TIERS.find((t) => t.key === key);
+    if (info) setTargetWords(info.def);
+  };
+
+  const submit = () => {
+    if (idea.trim().length < 3) {
+      setError("اكتب فكرة قصتك أولًا، حتى لو سطر واحد");
+      return;
+    }
+    setError("");
+    const keptExtras = extras.filter((c) => c.name.trim() || c.description.trim());
+    const payload: CreatePayload = {
+      idea: idea.trim(),
+      genre,
+      audience,
+      setting: setting.trim(),
+      lengthTier: tier,
+      targetWords,
+      buildMode,
+      showFaces,
+      group,
+      characters: [hero, ...keptExtras],
+    };
+    const missingName = payload.characters.some((c) => !c.name.trim());
+    if (missingName) onNeedNames(payload);
+    else onCreate(payload);
+  };
+
+  return (
+    <section className="panel fade-rise p-5 sm:p-7">
+      <h2 className="text-3xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+        اصنع كتابك من فكرة
+      </h2>
+      <p className="mt-1" style={{ color: "var(--dim)" }}>
+        قصص اليوم: {fmt(user.todayCount)} من {fmt(user.dailyLimit)} ({PLAN_INFO[user.plan].name})
+      </p>
+
+      <div className="mt-6">
+        <label htmlFor="idea" className="mb-1 block text-lg font-bold">
+          فكرة القصة
+        </label>
+        <textarea
+          id="idea"
+          {...FIELDS.createBook.idea}
+          className="field text-lg leading-relaxed"
+          style={{ fontFamily: "var(--font-serif)", minHeight: 130 }}
+          value={idea}
+          onChange={(e) => setIdea(e.target.value)}
+          placeholder="مثال: حارس منارة في جزيرة منسية يستلم كل ليلة رسالة من سفينة غرقت قبل مئة عام…"
+        />
+      </div>
+
+      <div className="mt-5 grid gap-4 sm:grid-cols-3">
+        <div>
+          <label htmlFor="genre" className="mb-1 block font-semibold">
+            النوع
+          </label>
+          <select id="genre" className="field" value={genre} onChange={(e) => setGenre(e.target.value)}>
+            {GENRES.map((g) => (
+              <option key={g || "none"} value={g}>
+                {g || "بدون تحديد"}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label htmlFor="audience" className="mb-1 block font-semibold">
+            الجمهور
+          </label>
+          <select
+            id="audience"
+            className="field"
+            value={audience}
+            onChange={(e) => setAudience(e.target.value)}
+          >
+            {AUDIENCES.map((a) => (
+              <option key={a || "none"} value={a}>
+                {a || "بدون تحديد"}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label htmlFor="setting" className="mb-1 block font-semibold">
+            المكان / الزمان
+          </label>
+          <input
+            id="setting"
+            {...FIELDS.createBook.setting}
+            className="field"
+            value={setting}
+            onChange={(e) => setSetting(e.target.value)}
+            placeholder="اختياري: مدينة ساحلية، عام ١٩٥٠…"
+          />
+        </div>
+      </div>
+
+      <fieldset className="mt-7">
+        <legend className="text-lg font-bold">حجم الكتاب</legend>
+        <div className="mt-2 grid gap-3 sm:grid-cols-3">
+          {TIERS.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              aria-pressed={tier === t.key}
+              onClick={() => chooseTier(t.key)}
+              className="rounded-2xl border p-4 text-right transition"
+              style={{
+                borderColor: tier === t.key ? "var(--accent)" : "var(--border)",
+                background:
+                  tier === t.key
+                    ? "color-mix(in srgb, var(--sea) 26%, transparent)"
+                    : "var(--input-bg)",
+                boxShadow: tier === t.key ? "0 0 0 2px var(--accent) inset" : undefined,
+              }}
+            >
+              <span className="block text-xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+                {t.label}
+              </span>
+              <span className="mt-1 block text-sm" style={{ color: "var(--dim)" }}>
+                من {fmt(t.min)} إلى {fmt(t.max)} كلمة
+              </span>
+            </button>
+          ))}
+        </div>
+        <div className="mt-4">
+          <label htmlFor="targetWords" className="mb-1 flex items-center justify-between font-semibold">
+            <span>الهدف التقريبي</span>
+            <span style={{ color: "var(--accent)" }}>{fmt(targetWords)} كلمة</span>
+          </label>
+          <input
+            id="targetWords"
+            type="range"
+            className="w-full accent-[#0b6fa4]"
+            min={tierInfo.min}
+            max={tierInfo.max}
+            step={1000}
+            value={targetWords}
+            onChange={(e) => setTargetWords(Number(e.target.value))}
+          />
+          <p className="text-sm" style={{ color: "var(--dim)" }}>
+            الكتابة تتم فصلًا فصلًا وتُحفظ أولًا بأول؛ الكتب الطويلة تأخذ وقتًا، وتقدر توقف وتكمل
+            متى شئت.
+          </p>
+        </div>
+      </fieldset>
+
+      <fieldset className="mt-7">
+        <legend className="text-lg font-bold">طريقة بناء الكتاب</legend>
+        <div className="mt-2 grid gap-3 sm:grid-cols-2">
+          <button
+            type="button"
+            aria-pressed={buildMode === "full"}
+            onClick={() => setBuildMode("full")}
+            className="rounded-2xl border p-4 text-right"
+            style={{
+              borderColor: buildMode === "full" ? "var(--accent)" : "var(--border)",
+              background:
+                buildMode === "full"
+                  ? "color-mix(in srgb, var(--sea) 26%, transparent)"
+                  : "var(--input-bg)",
+            }}
+          >
+            <span className="block font-bold">الكتاب كامل دفعة واحدة</span>
+            <span className="mt-1 block text-sm" style={{ color: "var(--dim)" }}>
+              يبني الفصول وراء بعضها حتى يكتمل، مع شريط تقدم وزر إيقاف.
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-pressed={buildMode === "chapters"}
+            onClick={() => setBuildMode("chapters")}
+            className="rounded-2xl border p-4 text-right"
+            style={{
+              borderColor: buildMode === "chapters" ? "var(--accent)" : "var(--border)",
+              background:
+                buildMode === "chapters"
+                  ? "color-mix(in srgb, var(--sea) 26%, transparent)"
+                  : "var(--input-bg)",
+            }}
+          >
+            <span className="block font-bold">شابتر شابتر</span>
+            <span className="mt-1 block text-sm" style={{ color: "var(--dim)" }}>
+              يكتب فصلًا وينتظرك تقرأه، ثم تطلب الفصل التالي لين يخلص الكتاب.
+            </span>
+          </button>
+        </div>
+      </fieldset>
+
+      <div className="mt-7">
+        <h3 className="text-lg font-bold">الشخصيات</h3>
+        <p className="text-sm" style={{ color: "var(--dim)" }}>
+          اترك الأسماء فاضية إذا تبغى الموقع يقترح لك أسماء مبنية على قصتك قبل ما يبدأ.
+        </p>
+        <div className="mt-3 grid gap-4 sm:grid-cols-2">
+          <div>
+            <label htmlFor="heroName" className="mb-1 block font-semibold">
+              اسم البطل
+            </label>
+            <input
+              id="heroName"
+              {...FIELDS.createBook.characters.name}
+              className="field"
+              value={hero.name}
+              onChange={(e) => setHero({ ...hero, name: e.target.value })}
+              placeholder="اتركه فاضي للاقتراحات"
+            />
+          </div>
+          <div>
+            <label htmlFor="heroDesc" className="mb-1 block font-semibold">
+              وصف شخصية البطل
+            </label>
+            <input
+              id="heroDesc"
+              {...FIELDS.createBook.characters.description}
+              className="field"
+              value={hero.description}
+              onChange={(e) => setHero({ ...hero, description: e.target.value })}
+              placeholder="شكله، طبعه، خوفه، حلمه…"
+            />
+          </div>
+        </div>
+
+        {extras.map((c, i) => (
+          <div key={i} className="mt-4 grid gap-4 sm:grid-cols-[1fr_1fr_auto]">
+            <div>
+              <label htmlFor={`extraName${i}`} className="mb-1 block font-semibold">
+                اسم شخصية {fmt(i + 2)}
+              </label>
+              <input
+                id={`extraName${i}`}
+                {...FIELDS.createBook.characters.name}
+                className="field"
+                value={c.name}
+                onChange={(e) =>
+                  setExtras(extras.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))
+                }
+                placeholder="اتركه فاضي للاقتراحات"
+              />
+            </div>
+            <div>
+              <label htmlFor={`extraDesc${i}`} className="mb-1 block font-semibold">
+                وصفها
+              </label>
+              <input
+                id={`extraDesc${i}`}
+                {...FIELDS.createBook.characters.description}
+                className="field"
+                value={c.description}
+                onChange={(e) =>
+                  setExtras(
+                    extras.map((x, j) => (j === i ? { ...x, description: e.target.value } : x)),
+                  )
+                }
+                placeholder="دورها وطبعها وعلاقتها بالبطل…"
+              />
+            </div>
+            <div className="flex items-end">
+              <button
+                type="button"
+                className="btn-ghost px-4 py-2.5"
+                aria-label={`حذف شخصية ${i + 2}`}
+                onClick={() => setExtras(extras.filter((_, j) => j !== i))}
+              >
+                حذف
+              </button>
+            </div>
+          </div>
+        ))}
+
+        {extras.length < 7 && (
+          <button
+            type="button"
+            className="btn-ghost mt-4 px-5 py-2.5"
+            aria-label="إضافة شخصية أخرى"
+            onClick={() => setExtras([...extras, { name: "", description: "" }])}
+          >
+            <span aria-hidden="true" className="text-xl leading-none">+</span> إضافة شخصية
+          </button>
+        )}
+      </div>
+
+      <label className="mt-7 flex cursor-pointer items-start gap-3 rounded-2xl border p-4" style={{ borderColor: "var(--border)", background: "var(--input-bg)" }}>
+        <input
+          type="checkbox"
+          aria-label="إظهار وجوه الشخصيات في الصور"
+          className="mt-1 h-5 w-5 accent-[#0b6fa4]"
+          checked={showFaces}
+          onChange={(e) => setShowFaces(e.target.checked)}
+        />
+        <span>
+          <span className="block font-bold">إظهار وجوه الشخصيات في الصور</span>
+          <span className="block text-sm" style={{ color: "var(--dim)" }}>
+            بدون هذا الخيار تركز الصور على أماكن الفصل وأجوائها، ولا يظهر من الشخصية إلا ظلها أو
+            ظهرها من بعيد.
+          </span>
+        </span>
+      </label>
+
+      <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-2xl border p-4" style={{ borderColor: "var(--border)", background: "var(--input-bg)" }}>
+        <input
+          type="checkbox"
+          aria-label="كتاب جماعي مع مجموعة"
+          className="mt-1 h-5 w-5 accent-[#0b6fa4]"
+          checked={group}
+          onChange={(e) => setGroup(e.target.checked)}
+        />
+        <span>
+          <span className="block font-bold">👥 كتاب جماعي</span>
+          <span className="block text-sm" style={{ color: "var(--dim)" }}>
+            قروب من ٢ إلى ٨ أشخاص يصنعون الكتاب معًا: يجيك كود دعوة تشاركه معهم، وكل عضو يقدر
+            يكتب فصولًا بنفسه أو يولّدها بالذكاء، وتتناقشون داخل صفحة الكتاب. الكتابة تبدأ بعد
+            انضمام عضو ثانٍ على الأقل.
+          </span>
+        </span>
+      </label>
+
+      {error && (
+        <p role="alert" className="mt-4 rounded-xl bg-red-500/15 px-4 py-2.5" style={{ color: "#e0655a" }}>
+          {error}
+        </p>
+      )}
+      {limitReached && (
+        <p className="mt-4 rounded-xl px-4 py-2.5" style={{ background: "color-mix(in srgb, var(--accent) 18%, transparent)" }}>
+          وصلت لحد قصص اليوم ({fmt(user.dailyLimit)}).
+          {user.plan === "free"
+            ? " باقة النشر ترفع الحد إلى ١٥ قصة يوميًا، وباقة النجوم إلى ٣٥."
+            : user.plan === "plus"
+              ? " باقة النجوم ترفع الحد إلى ٣٥ قصة يوميًا."
+              : " جرّب غدًا."}
+        </p>
+      )}
+
+      <button
+        type="button"
+        className="btn-cine mt-6 w-full px-6 py-4 text-xl"
+        disabled={busy || limitReached}
+        onClick={submit}
+      >
+        {busy ? "جارٍ بناء كتابك…" : "اصنع الكتاب"}
+      </button>
+      <span className="hidden">{token ? "" : ""}</span>
+    </section>
+  );
+}
+
+/* ---------------- name suggestions ---------------- */
+
+function NameSuggestions({
+  sets,
+  busy,
+  onApprove,
+  onClose,
+}: {
+  sets: NameSet[];
+  busy: boolean;
+  onApprove: (characters: CharacterDraft[]) => void;
+  onClose: () => void;
+}) {
+  const [chosen, setChosen] = useState(0);
+  const [edited, setEdited] = useState<string[][]>(() =>
+    sets.map((s) => s.characters.map((c) => c.name)),
+  );
+  const set = sets[chosen];
+  if (!set) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-40 overflow-y-auto p-4"
+      style={{ background: "rgba(2,12,19,0.72)", backdropFilter: "blur(6px)" }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="اقتراحات أسماء الأبطال"
+    >
+      <div className="panel mx-auto my-8 w-full max-w-2xl p-5 sm:p-7">
+        <h2 className="text-3xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+          أسماء مبنية على قصتك
+        </h2>
+        <p className="mt-1" style={{ color: "var(--dim)" }}>
+          ما بدأنا الكتابة بعد. اختر مجموعة، وعدّل أي اسم يعجبك، ثم اعتمدها.
+        </p>
+
+        <div className="mt-5 grid gap-2 sm:grid-cols-3" role="tablist" aria-label="مجموعات الأسماء">
+          {sets.map((s, i) => (
+            <button
+              key={i}
+              type="button"
+              role="tab"
+              aria-selected={chosen === i}
+              className={chosen === i ? "btn-cine px-4 py-2.5" : "btn-ghost px-4 py-2.5"}
+              onClick={() => setChosen(i)}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+
+        <ul className="mt-5 space-y-4">
+          {set.characters.map((c, i) => (
+            <li
+              key={i}
+              className="rounded-2xl border p-4"
+              style={{ borderColor: "var(--border)", background: "var(--input-bg)" }}
+            >
+              <label htmlFor={`suggestedName${i}`} className="mb-1 block text-sm font-semibold" style={{ color: "var(--dim)" }}>
+                {i === 0 ? "البطل" : `شخصية ${fmt(i + 1)}`} — {c.role}
+              </label>
+              <input
+                id={`suggestedName${i}`}
+                {...FIELDS.createBook.characters.name}
+                className="field text-xl font-bold"
+                style={{ fontFamily: "var(--font-serif)" }}
+                value={edited[chosen]?.[i] ?? c.name}
+                onChange={(e) =>
+                  setEdited(
+                    edited.map((names, si) =>
+                      si === chosen ? names.map((n, ni) => (ni === i ? e.target.value : n)) : names,
+                    ),
+                  )
+                }
+              />
+              <p className="mt-2 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+                {c.reason}
+              </p>
+            </li>
+          ))}
+        </ul>
+
+        <div className="mt-6 flex flex-wrap gap-3">
+          <button
+            type="button"
+            className="btn-cine flex-1 px-6 py-3.5 text-lg"
+            disabled={busy || (edited[chosen] ?? []).some((n) => !n.trim())}
+            onClick={() =>
+              onApprove(
+                set.characters.map((c, i) => ({
+                  name: (edited[chosen]?.[i] ?? c.name).trim(),
+                  description: "",
+                })),
+              )
+            }
+          >
+            {busy ? "جارٍ بناء الكتاب…" : "اعتمد الأسماء واصنع الكتاب"}
+          </button>
+          <button type="button" className="btn-ghost px-6 py-3.5" onClick={onClose} disabled={busy}>
+            رجوع
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- library ---------------- */
+
+function tierLabel(book: Book): string {
+  return TIERS.find((t) => t.key === book.lengthTier)?.label ?? "";
+}
+
+function Library({
+  books,
+  generatingBookId,
+  onOpen,
+  onContinue,
+  onCreateTab,
+  onJoinGroup,
+  joining,
+}: {
+  books: Book[];
+  generatingBookId: number | null;
+  onOpen: (id: number) => void;
+  onContinue: (book: Book) => void;
+  onCreateTab: () => void;
+  onJoinGroup: (code: string) => void;
+  joining: boolean;
+}) {
+  const [joinCode, setJoinCode] = useState("");
+  const joinBox = (
+    <div className="panel mb-5 flex flex-wrap items-end gap-3 p-4">
+      <div className="min-w-52 flex-1">
+        <label htmlFor="joinGroupCode" className="mb-1 block font-bold">
+          👥 انضم إلى كتاب جماعي
+        </label>
+        <input
+          id="joinGroupCode"
+          className="field"
+          value={joinCode}
+          onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+          placeholder="حط كود دعوة المجموعة هنا"
+          dir="ltr"
+          style={{ textAlign: "left" }}
+          maxLength={20}
+        />
+      </div>
+      <button
+        type="button"
+        className="btn-cine px-6 py-3"
+        disabled={joining || joinCode.trim().length < 3}
+        onClick={() => onJoinGroup(joinCode.trim())}
+      >
+        {joining ? "لحظة…" : "انضم للمجموعة"}
+      </button>
+      <p className="w-full text-sm" style={{ color: "var(--dim)" }}>
+        الكتاب الجماعي قروب من ٢ إلى ٨ أشخاص يكتبون كتابًا واحدًا معًا.
+      </p>
+    </div>
+  );
+  if (books.length === 0) {
+    return (
+      <section className="fade-rise">
+        {joinBox}
+        <div className="panel p-8 text-center">
+        <div className="flex justify-center">
+          <BookGlyph size={64} color="#0e4d73" />
+        </div>
+        <h2 className="mt-4 text-3xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+          مكتبتك تنتظر أول كتاب
+        </h2>
+        <p className="mx-auto mt-2 max-w-md" style={{ color: "var(--dim)" }}>
+          اكتب فكرة واحدة، وسيتحول البحر هنا إلى رفوف مليئة بحكاياتك.
+        </p>
+        <button type="button" className="btn-cine mt-6 px-7 py-3.5 text-lg" onClick={onCreateTab}>
+          اصنع أول كتاب
+        </button>
+        </div>
+      </section>
+    );
+  }
+  return (
+    <section className="fade-rise">
+      <h2 className="mb-4 text-3xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+        مكتبتي
+      </h2>
+      {joinBox}
+      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+        {books.map((book) => (
+          <article key={book.id} className="panel overflow-hidden">
+            <button
+              type="button"
+              className="block w-full text-right"
+              onClick={() => onOpen(book.id)}
+              aria-label={`فتح كتاب ${book.title}`}
+            >
+              <div className="relative w-full" style={{ aspectRatio: "4 / 3", background: "#06283d" }}>
+                {book.coverUrl ? (
+                  <>
+                    <img
+                      src={book.coverUrl}
+                      alt=""
+                      aria-hidden="true"
+                      className="absolute inset-0 h-full w-full scale-110 object-cover"
+                      style={{ filter: "blur(22px) brightness(0.72)" }}
+                    />
+                    <img
+                      src={book.coverUrl}
+                      alt={`غلاف كتاب ${book.title}`}
+                      className="absolute inset-0 h-full w-full object-contain"
+                    />
+                  </>
+                ) : (
+                  <div className="absolute inset-0 flex items-center justify-center">
+                    <BookGlyph size={52} color="#0e4d73" />
+                  </div>
+                )}
+              </div>
+              <div className="p-4">
+                <h3 className="text-2xl leading-snug font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+                  {book.title}
+                </h3>
+                <p className="mt-1 text-sm" style={{ color: "var(--dim)" }}>
+                  {book.isGroup ? "👥 كتاب جماعي · " : ""}
+                  {book.isManual ? "✍️ كتابة يدوية · " : ""}
+                  {tierLabel(book)} · {fmt(book.chapterCount)} فصل · {fmt(book.wordCount)} كلمة
+                </p>
+                <p className="mt-1 text-sm font-semibold" style={{ color: "var(--accent)" }}>
+                  {book.status === "complete"
+                    ? "مكتمل"
+                    : generatingBookId === book.id
+                      ? "يُكتب الآن…"
+                      : "قيد الكتابة"}
+                </p>
+                {book.published && (
+                  <p className="mt-1 text-sm" style={{ color: "var(--dim)" }}>
+                    منشورة للجميع{book.boosted ? " · مروّجة ⭐" : ""} · 👁 {fmt(book.views)} · 📖{" "}
+                    {fmt(book.reads)}
+                  </p>
+                )}
+                {(book.isGroup || book.isManual) && (
+                  <p className="mt-1 text-sm font-semibold" style={{ color: "var(--dim)" }}>
+                    {book.isGroup ? `👥 كتاب جماعي · ${fmt(book.memberCount)} من ٨ أعضاء` : ""}
+                    {book.isGroup && book.isManual ? " · " : ""}
+                    {book.isManual ? "✍️ كتابة يدوية" : ""}
+                    {!book.isOwner && book.authorName ? ` · صاحب الكتاب ${book.authorName}` : ""}
+                  </p>
+                )}
+              </div>
+            </button>
+            <div className="px-4 pb-4">
+              {book.isManual ? (
+                <p className="text-sm" style={{ color: "var(--dim)" }}>
+                  {fmt(book.wordCount)} كلمة مكتوبة يدويًا
+                </p>
+              ) : (
+                <ProgressBar value={book.wordCount} max={book.targetWords} label="تقدم الكتاب" />
+              )}
+              {book.isManual ? (
+                <button
+                  type="button"
+                  className="btn-cine mt-3 w-full px-5 py-2.5"
+                  onClick={() => onOpen(book.id)}
+                >
+                  افتح واكتب فصلًا
+                </button>
+              ) : (
+                book.status !== "complete" &&
+                generatingBookId !== book.id && (
+                  <button
+                    type="button"
+                    className="btn-cine mt-3 w-full px-5 py-2.5"
+                    onClick={() => onContinue(book)}
+                  >
+                    {book.buildMode === "full" ? "أكمل بناء الكتاب" : "اكتب الفصل التالي"}
+                  </button>
+                )
+              )}
+            </div>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/* ---------------- discover published stories ---------------- */
+
+function Discover({
+  books,
+  onOpen,
+  onCreateTab,
+}: {
+  books: Book[];
+  onOpen: (id: number) => void;
+  onCreateTab: () => void;
+}) {
+  if (books.length === 0) {
+    return (
+      <section className="panel fade-rise p-8 text-center">
+        <div className="flex justify-center">
+          <BookGlyph size={64} color="#0e4d73" />
+        </div>
+        <h2 className="mt-4 text-3xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+          لا قصص منشورة بعد
+        </h2>
+        <p className="mx-auto mt-2 max-w-md" style={{ color: "var(--dim)" }}>
+          أول قصة تُنشر بتظهر هنا للجميع. اصنع قصتك وانشرها من باقتك عشان تكون الأولى.
+        </p>
+        <button type="button" className="btn-cine mt-6 px-7 py-3.5 text-lg" onClick={onCreateTab}>
+          اصنع قصة
+        </button>
+      </section>
+    );
+  }
+  return (
+    <section className="fade-rise">
+      <h2 className="mb-1 text-3xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+        قصص منشورة من الجميع
+      </h2>
+      <p className="mb-4" style={{ color: "var(--dim)" }}>
+        اقرأ قصص غيرك مهما كانت باقتك؛ القصص المروّجة ⭐ تتصدر القائمة.
+      </p>
+      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+        {books.map((book) => (
+          <article key={book.id} className="panel overflow-hidden">
+            <button
+              type="button"
+              className="block w-full text-right"
+              onClick={() => onOpen(book.id)}
+              aria-label={`قراءة قصة ${book.title} بقلم ${book.authorName}`}
+            >
+              <div className="relative w-full" style={{ aspectRatio: "4 / 3", background: "#06283d" }}>
+                {book.coverUrl ? (
+                  <>
+                    <img
+                      src={book.coverUrl}
+                      alt=""
+                      aria-hidden="true"
+                      className="absolute inset-0 h-full w-full scale-110 object-cover"
+                      style={{ filter: "blur(22px) brightness(0.72)" }}
+                    />
+                    <img
+                      src={book.coverUrl}
+                      alt={`غلاف قصة ${book.title}`}
+                      className="absolute inset-0 h-full w-full object-contain"
+                    />
+                  </>
+                ) : (
+                  <div className="absolute inset-0 flex items-center justify-center">
+                    <BookGlyph size={52} color="#0e4d73" />
+                  </div>
+                )}
+                {book.boosted && (
+                  <span
+                    className="absolute top-3 right-3 rounded-full px-3 py-1 text-sm font-bold"
+                    style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+                  >
+                    مروّجة ⭐
+                  </span>
+                )}
+              </div>
+              <div className="p-4">
+                <h3 className="text-2xl leading-snug font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+                  {book.title}
+                </h3>
+                <p className="mt-1 text-sm font-semibold" style={{ color: "var(--accent)" }}>
+                  بقلم {book.authorName}
+                  {book.isOwner ? " (قصتك)" : ""}
+                </p>
+                <p className="mt-1 text-sm" style={{ color: "var(--dim)" }}>
+                  {tierLabel(book)} · {fmt(book.chapterCount)} فصل
+                  {book.genre ? ` · ${book.genre}` : ""} · 👁 {fmt(book.views)} مشاهدة · 📖{" "}
+                  {fmt(book.reads)} قراءة
+                </p>
+                <p
+                  className="mt-2 line-clamp-3 leading-relaxed"
+                  style={{ color: "var(--dim)", fontFamily: "var(--font-serif)" }}
+                >
+                  {book.summary}
+                </p>
+              </div>
+            </button>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/* ---------------- packages ---------------- */
+
+const PACKAGE_CARDS: {
+  plan: Plan;
+  name: string;
+  tagline: string;
+  features: string[];
+}[] = [
+  {
+    plan: "free",
+    name: "المجانية",
+    tagline: "ابدأ واقرأ قصص الجميع",
+    features: [
+      "٣ قصص جديدة كل يوم",
+      "تحميل محدود: كتاب PDF واحد في اليوم",
+      "تشوف قصص الثانيين المنشورة وتقرأها",
+      "غلاف وصورة صفحة كاملة قبل كل فصل",
+      "علامة مائية وحقوق الموقع، وبدون نشر",
+    ],
+  },
+  {
+    plan: "plus",
+    name: "باقة النشر",
+    tagline: "انشر قصصك للجميع",
+    features: [
+      "١٥ قصة جديدة كل يوم",
+      "تحميل PDF لا محدود",
+      "نشر قصصك للجميع (حتى ١٠ قصص منشورة)",
+      "قراءة قصص الجميع المنشورة",
+      "بدون علامة مائية وبدون حقوق الموقع",
+    ],
+  },
+  {
+    plan: "pro",
+    name: "باقة النجوم ⭐",
+    tagline: "انشر بلا حدود واكسب نقاطًا",
+    features: [
+      "٣٥ قصة جديدة كل يوم",
+      "تحميل PDF لا محدود",
+      "نشر لا محدود لقصصك",
+      "تكسب نقاطًا على مشاهدات وقراءات قصصك",
+      "تسرّع نشر قصتك بالنقاط عشان تتصدر القائمة",
+      "🎧 ستوري تلر: سرد صوتي للقصص",
+      "بدون علامة مائية وبدون حقوق الموقع",
+    ],
+  },
+];
+
+function PlanTab({
+  user,
+  busy,
+  onSetPlan,
+  notify,
+}: {
+  user: User;
+  busy: boolean;
+  onSetPlan: (plan: Plan) => void;
+  notify: (msg: string) => void;
+}) {
+  return (
+    <section className="fade-rise">
+      <h2 className="text-3xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+        الباقات
+      </h2>
+      <p className="mt-1" style={{ color: "var(--dim)" }}>
+        باقتك الحالية: {PLAN_INFO[user.plan].name} · قصص اليوم: {fmt(user.todayCount)} من{" "}
+        {fmt(user.dailyLimit)} · تحميلات اليوم: {fmt(user.downloadsToday)}
+        {user.downloadLimit === null ? " (لا محدود)" : ` من ${fmt(user.downloadLimit)}`} · قصصك
+        المنشورة: {fmt(user.publishedCount)}
+        {user.publishLimit === null
+          ? " (نشر لا محدود)"
+          : user.publishLimit === 0
+            ? " (النشر غير متاح)"
+            : ` من ${fmt(user.publishLimit)}`}
+      </p>
+      <div className="mt-5 grid gap-5 lg:grid-cols-3">
+        {PACKAGE_CARDS.map((card) => {
+          const current = user.plan === card.plan;
+          return (
+            <article
+              key={card.plan}
+              className="panel flex flex-col p-6"
+              style={current ? { boxShadow: "0 0 0 2px var(--accent) inset, var(--shadow)" } : undefined}
+            >
+              <h3 className="text-2xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+                {card.name}
+              </h3>
+              <p className="mt-1 font-semibold" style={{ color: "var(--accent)" }}>
+                {card.tagline}
+              </p>
+              <ul className="mt-3 flex-1 space-y-2" style={{ color: "var(--dim)" }}>
+                {card.features.map((f) => (
+                  <li key={f}>• {f}</li>
+                ))}
+              </ul>
+              {current ? (
+                <p className="mt-6 font-bold" style={{ color: "var(--accent)" }}>
+                  باقتك الحالية
+                </p>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-cine mt-6 w-full px-6 py-3.5 text-lg"
+                  disabled={busy}
+                  onClick={() => onSetPlan(card.plan)}
+                >
+                  فعّل {card.name}
+                </button>
+              )}
+            </article>
+          );
+        })}
+      </div>
+
+      <article className="panel mt-5 p-6">
+        <h3 className="text-2xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+          نقاط النجوم ⭐
+        </h3>
+        {user.plan === "pro" ? (
+          <>
+            <p className="mt-2 text-lg">
+              رصيدك: <strong style={{ color: "var(--accent)" }}>{fmt(user.points)} نقطة</strong> ·
+              مشاهدات قصصك: {fmt(user.totalViews)} · قراءات فصولها: {fmt(user.totalReads)}
+            </p>
+            <p className="mt-2 leading-relaxed" style={{ color: "var(--dim)" }}>
+              تكسب نقطة عن كل شخص يشاهد قصتك المنشورة، و٣ نقاط عن كل فصل يقرأه (مرة واحدة لكل
+              قارئ في اليوم، ومشاهداتك لقصتك ما تنحسب). وبنقاطك تسرّع نشر قصتك: ٣٠ نقطة لثلاثة
+              أيام، ٦٠ لسبعة أيام، ٢٠٠ لثلاثين يومًا تتصدر فيها قائمة القصص المنشورة. زر التسريع
+              تلقاه داخل صفحة قصتك المنشورة.
+            </p>
+          </>
+        ) : (
+          <p className="mt-2 leading-relaxed" style={{ color: "var(--dim)" }}>
+            في باقة النجوم تكسب نقطة عن كل مشاهدة لقصتك المنشورة و٣ نقاط عن كل فصل يُقرأ منها،
+            وتقدر تصرف نقاطك على تسريع نشر قصتك عشان تتصدر قائمة القصص المنشورة ويراها ناس أكثر.
+          </p>
+        )}
+      </article>
+
+      <article className="panel mt-5 p-6">
+        <h3 className="text-2xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+          رابط دعوتك 🔗
+        </h3>
+        <p className="mt-2 leading-relaxed" style={{ color: "var(--dim)" }}>
+          ادعُ أصدقاءك لموقع قصص: انسخ دعوتك وأرسلها لهم، وإذا سجّلوا بكودك تكسب{" "}
+          <strong style={{ color: "var(--accent)" }}>٢٠ نقطة</strong> عن كل صديق. دعوت حتى الآن{" "}
+          {fmt(user.invitedCount)} {user.invitedCount === 1 ? "صديق" : "أصدقاء"}.
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <code
+            className="rounded-xl border px-4 py-2.5 text-lg font-bold tracking-widest"
+            style={{ borderColor: "var(--border)", background: "var(--input-bg)" }}
+            dir="ltr"
+          >
+            {user.inviteCode}
+          </code>
+          <button
+            type="button"
+            className="btn-ghost px-5 py-2.5"
+            onClick={() => void copyText(user.inviteCode, notify, "نُسخ كود دعوتك")}
+          >
+            انسخ الكود
+          </button>
+          <button
+            type="button"
+            className="btn-cine px-5 py-2.5"
+            onClick={() =>
+              void copyText(
+                `تعال جرّب موقع قصص 🌊 موقع يحوّل فكرتك إلى كتاب كامل بغلاف وفصول وصور، وتقدر تقرأ قصص الجميع وتنشر قصصك. عند إنشاء حسابك حط كود دعوتي: ${user.inviteCode}`,
+                notify,
+                "نُسخت دعوتك، الصقها وأرسلها لأصدقائك",
+              )
+            }
+          >
+            انسخ رابط الدعوة
+          </button>
+        </div>
+      </article>
+
+      <p className="mt-4 text-sm" style={{ color: "var(--dim)" }}>
+        ملاحظة: تفعيل الباقات حاليًا داخل الموقع مباشرة، وبوابة الدفع الحقيقية غير مربوطة بعد، فلا
+        تُطلب منك أي بيانات بطاقة.
+      </p>
+    </section>
+  );
+}
+
+/* ---------------- storyteller (audio narration, pro only) ---------------- */
+
+function Storyteller({
+  paragraphs,
+  isPro,
+  onGoPlan,
+  onParagraph,
+  notify,
+}: {
+  paragraphs: string[];
+  isPro: boolean;
+  onGoPlan: () => void;
+  onParagraph: (idx: number | null) => void;
+  notify: (msg: string) => void;
+}) {
+  const [state, setState] = useState<"idle" | "playing" | "paused">("idle");
+  const [rate, setRate] = useState(1);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const stop = () => {
+    window.speechSynthesis?.cancel();
+    setState("idle");
+    onParagraph(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      window.speechSynthesis?.cancel();
+    };
+  }, [paragraphs]);
+
+  if (!isPro) {
+    return (
+      <div
+        className="mt-4 flex flex-wrap items-center gap-3 rounded-2xl border p-4"
+        style={{ borderColor: "var(--border)", background: "var(--input-bg)" }}
+      >
+        <span className="text-2xl" aria-hidden="true">🎧</span>
+        <p className="flex-1 leading-relaxed">
+          <strong>ستوري تلر</strong> يسرد لك القصة صوتيًا، وهو من مزايا باقة النجوم ⭐
+        </p>
+        <button type="button" className="btn-cine px-5 py-2.5" onClick={onGoPlan}>
+          شوف الباقات
+        </button>
       </div>
     );
   }
 
+  const play = () => {
+    if (!("speechSynthesis" in window)) {
+      notify("متصفحك لا يدعم السرد الصوتي");
+      return;
+    }
+    if (state === "paused") {
+      window.speechSynthesis.resume();
+      setState("playing");
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const voices = window.speechSynthesis.getVoices();
+    const arabic = voices.find((v) => v.lang.toLowerCase().startsWith("ar"));
+    paragraphs.forEach((para, i) => {
+      const utter = new SpeechSynthesisUtterance(para);
+      utter.lang = arabic?.lang ?? "ar-SA";
+      if (arabic) utter.voice = arabic;
+      utter.rate = rate;
+      utter.onstart = () => onParagraph(i);
+      utter.onend = () => {
+        if (i === paragraphs.length - 1 && stateRef.current !== "idle") {
+          setState("idle");
+          onParagraph(null);
+          notify("انتهى سرد الفصل 🎧");
+        }
+      };
+      window.speechSynthesis.speak(utter);
+    });
+    setState("playing");
+  };
+
+  const pause = () => {
+    window.speechSynthesis?.pause();
+    setState("paused");
+  };
+
   return (
     <div
-      className="relative flex aspect-[2/3] w-full flex-col overflow-hidden rounded-md shadow-[0_10px_24px_rgba(0,0,0,0.45)]"
-      style={{ backgroundColor: style.bg, color: style.ink }}
-      aria-hidden="true"
+      className="mt-4 flex flex-wrap items-center gap-2 rounded-2xl border p-4"
+      style={{ borderColor: "var(--border)", background: "var(--input-bg)" }}
+      aria-label="ستوري تلر: السرد الصوتي"
     >
-      {/* spine strip (on the right in RTL) */}
-      <div className="absolute inset-y-0 right-0 w-[7%]" style={{ backgroundColor: style.band, opacity: 0.9 }} />
-      <div className="absolute inset-y-0 right-[7%] w-px bg-black/30" />
-      <div className="flex flex-1 flex-col items-center justify-between px-[14%] py-[10%] text-center">
-        <div className="text-[10px] tracking-wide opacity-80" style={{ color: style.band }}>
-          {book.genre}
-        </div>
-        <div>
-          <div style={{ color: style.band }} className={large ? "text-3xl" : "text-xl"}>
-            {style.ornament}
-          </div>
-          <div className={`font-book font-bold leading-snug ${large ? "mt-3 text-3xl" : "mt-2 text-[17px]"}`}>
-            {book.title}
-          </div>
-        </div>
-        <div className="text-[10px] opacity-75">{chapterCount} فصول</div>
-      </div>
-      <div className="h-[6px] w-full" style={{ backgroundColor: style.band }} />
-    </div>
-  );
-}
-
-export function App() {
-  const [openBookId, setOpenBookId] = useState<number | null>(null);
-
-  return (
-    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]" dir="rtl">
-      <SafeAreaTopScrim backgroundColor="var(--bg)" />
-      {openBookId === null ? (
-        <HomeView onOpenBook={setOpenBookId} />
+      <span className="text-2xl" aria-hidden="true">🎧</span>
+      <strong className="me-1">ستوري تلر</strong>
+      {state !== "playing" ? (
+        <button type="button" className="btn-cine px-5 py-2" onClick={play}>
+          {state === "paused" ? "▶ أكمل السرد" : "▶ اسمع الفصل"}
+        </button>
       ) : (
-        <ReaderView bookId={openBookId} onBack={() => setOpenBookId(null)} />
+        <button type="button" className="btn-cine px-5 py-2" onClick={pause}>
+          ⏸ إيقاف مؤقت
+        </button>
+      )}
+      {state !== "idle" && (
+        <button type="button" className="btn-ghost px-4 py-2" onClick={stop}>
+          ⏹ إيقاف
+        </button>
+      )}
+      <label className="ms-auto flex items-center gap-2 text-sm" style={{ color: "var(--dim)" }}>
+        السرعة
+        <select
+          aria-label="سرعة السرد الصوتي"
+          className="field"
+          style={{ width: "auto", padding: "0.35rem 0.6rem" }}
+          value={rate}
+          onChange={(e) => setRate(Number(e.target.value))}
+        >
+          <option value={0.8}>بطيئة</option>
+          <option value={1}>عادية</option>
+          <option value={1.15}>سريعة</option>
+        </select>
+      </label>
+      {state === "playing" && (
+        <span className="ink-pulse w-full text-sm" style={{ color: "var(--accent)" }}>
+          يُسرد الآن… الفقرة الحالية مظللة في النص
+        </span>
       )}
     </div>
   );
 }
 
-function HomeView({ onOpenBook }: { onOpenBook: (id: number) => void }) {
+/* ---------------- group book panel ---------------- */
+
+function GroupPanel({
+  token,
+  book,
+  notify,
+  onLeft,
+}: {
+  token: string;
+  book: Book;
+  notify: (msg: string) => void;
+  onLeft: () => void;
+}) {
   const queryClient = useQueryClient();
-  const books = useQuery({
-    queryKey: ["books"],
-    queryFn: () => api.listBooks({ limit: 50 }),
+  const [message, setMessage] = useState("");
+  const [showWrite, setShowWrite] = useState(false);
+  const [chTitle, setChTitle] = useState("");
+  const [chPlace, setChPlace] = useState("");
+  const [chContent, setChContent] = useState("");
+
+  const groupQuery = useQuery({
+    queryKey: ["group", token, book.id],
+    queryFn: () => api.getGroup({ token, bookId: book.id }),
   });
 
-  const [idea, setIdea] = useState("");
-  const [genre, setGenre] = useState<(typeof GENRES)[number]>("تلقائي");
-  const [audience, setAudience] = useState<(typeof AUDIENCES)[number]>("الجميع");
-  const [length, setLength] = useState<(typeof LENGTHS)[number]["value"]>("short");
-  const [heroNamesText, setHeroNamesText] = useState("");
-  const [setting, setSetting] = useState("");
-  const [showDetails, setShowDetails] = useState(false);
-  const [ideaError, setIdeaError] = useState("");
-  const [namesError, setNamesError] = useState("");
-  const [formError, setFormError] = useState("");
-
-  // Suggested name casts, shown before any writing happens when the user
-  // has not named the heroes themselves.
-  const [casts, setCasts] = useState<NameCast[] | null>(null);
-  const [selectedCast, setSelectedCast] = useState(0);
-  const [castCharacters, setCastCharacters] = useState<
-    { name: string; role: string; reason: string }[]
-  >([]);
-  const castsRef = useRef<HTMLDivElement>(null);
-
-  const manualNames = useMemo(
-    () =>
-      heroNamesText
-        .split(/[،,]/)
-        .map((name) => name.trim())
-        .filter(Boolean),
-    [heroNamesText],
-  );
-
-  const clearCasts = () => {
-    setCasts(null);
-    setCastCharacters([]);
-    setNamesError("");
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["group", token, book.id] });
+    void queryClient.invalidateQueries({ queryKey: ["book", token, book.id] });
+    void queryClient.invalidateQueries({ queryKey: ["books", token] });
   };
 
-  const pickCast = (castList: NameCast[], index: number) => {
-    const cast = castList[index];
-    if (!cast) return;
-    setSelectedCast(index);
-    setCastCharacters(cast.characters.map((c) => ({ ...c })));
-    setNamesError("");
-  };
-
-  const suggest = useMutation({
-    mutationFn: async () =>
-      await api.suggestNames({
-        idea: idea.trim(),
-        genre,
-        audience,
-        setting: setting.trim() ? setting.trim() : undefined,
-      }),
-    onSuccess: (result) => {
-      setFormError("");
-      setCasts(result.casts);
-      pickCast(result.casts, 0);
+  const post = useMutation({
+    mutationFn: () => api.postMessage({ token, bookId: book.id, body: message.trim() }),
+    onSuccess: () => {
+      setMessage("");
+      invalidate();
     },
-    onError: () => setFormError("تعذّر اقتراح الأسماء الآن. جرّب مرة أخرى بعد قليل."),
+    onError: (e) => notify(e instanceof Error ? e.message : "تعذّر إرسال الرسالة"),
   });
 
-  const generate = useMutation({
-    mutationFn: async (characters: ChosenCharacter[]) =>
-      await api.generateBook({
-        idea: idea.trim(),
-        genre,
-        audience,
-        length,
-        characters,
-        setting: setting.trim() ? setting.trim() : undefined,
+  const addChapter = useMutation({
+    mutationFn: () =>
+      api.addManualChapter({
+        token,
+        bookId: book.id,
+        title: chTitle.trim(),
+        content: chContent.trim(),
+        place: chPlace.trim(),
       }),
-    onSuccess: (result) => {
-      setIdea("");
-      setHeroNamesText("");
-      setSetting("");
-      setFormError("");
-      clearCasts();
-      queryClient.invalidateQueries({ queryKey: ["books"] });
-      onOpenBook(result.id);
+    onSuccess: (data) => {
+      setChTitle("");
+      setChPlace("");
+      setChContent("");
+      setShowWrite(false);
+      invalidate();
+      notify(`أُضيف فصلك «${data.chapter.title}» إلى الكتاب الجماعي`);
     },
-    onError: () => setFormError("تعذّر إنشاء الكتاب الآن. جرّب مرة أخرى بعد قليل."),
+    onError: (e) => notify(e instanceof Error ? e.message : "تعذّر حفظ الفصل"),
   });
 
-  useEffect(() => {
-    if (casts) castsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, [casts]);
+  const leave = useMutation({
+    mutationFn: () => api.leaveGroup({ token, bookId: book.id }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["books", token] });
+      notify("غادرت المجموعة");
+      onLeft();
+    },
+    onError: (e) => notify(e instanceof Error ? e.message : "تعذّر مغادرة المجموعة"),
+  });
 
-  const busy = suggest.isPending || generate.isPending;
-
-  const submit = () => {
-    if (idea.trim().length < 3) {
-      setIdeaError("اكتب فكرة قصتك أولًا — جملة واحدة تكفي للبداية.");
-      return;
-    }
-    setIdeaError("");
-    setFormError("");
-    if (manualNames.length > 0) {
-      // The user named the heroes themselves: write the book directly.
-      generate.mutate(manualNames.map((name) => ({ name })));
-    } else {
-      // No names yet: suggest story-based names first, write nothing yet.
-      suggest.mutate();
-    }
-  };
-
-  const confirmCast = () => {
-    const characters = castCharacters
-      .map((c) => ({ name: c.name.trim(), role: c.role.trim() ? c.role.trim() : undefined }))
-      .filter((c) => c.name.length > 0);
-    if (characters.length === 0) {
-      setNamesError("اختر مجموعة أسماء أو اكتب اسم بطل واحد على الأقل قبل إنشاء الكتاب.");
-      return;
-    }
-    setNamesError("");
-    setFormError("");
-    generate.mutate(characters);
-  };
-
-  const bookList = books.data?.books ?? [];
+  const data = groupQuery.data;
+  const memberCount = data?.members.length ?? book.memberCount;
 
   return (
-    <main className="mx-auto w-full max-w-3xl px-4 pb-16">
-      {/* Composer */}
-      <section className="pt-8">
-        <div className="flex items-center gap-2 text-[var(--accent)]">
-          <Feather className="h-5 w-5" aria-hidden="true" />
-          <span className="text-sm font-semibold">صانع القصص</span>
-        </div>
-        <h1 className="font-book mt-3 text-4xl font-bold leading-tight">
-          اطرح فكرتك…
-          <br />
-          <span className="text-[var(--accent)]">ونصنع منها كتابًا</span>
-        </h1>
-        <p className="mt-3 max-w-xl text-[15px] leading-relaxed text-[var(--dim)]">
-          اكتب فكرة قصتك، وسمِّ أبطالها بنفسك أو دعنا نقترح لك أسماء مبنية على قصتك تختار منها،
-          وسيؤلّف الموقع كتابًا كاملًا بفصول وشخصيات وغلاف مرسوم وصورة لكل فصل.
+    <section className="panel mt-6 p-5 sm:p-7" aria-label="الكتاب الجماعي">
+      <h3 className="text-2xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+        👥 الكتاب الجماعي — {fmt(memberCount)} من ٨ أعضاء
+      </h3>
+      {memberCount < 2 && (
+        <p
+          className="mt-2 rounded-xl px-4 py-2.5"
+          style={{ background: "color-mix(in srgb, var(--accent) 18%, transparent)" }}
+        >
+          المجموعة تحتاج عضوين على الأقل قبل بدء كتابة الفصول. شارك كود الدعوة مع صديقك عشان
+          ينضم من مكتبته.
         </p>
-
-        <div className="mt-6 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4 shadow-[0_16px_40px_rgba(0,0,0,0.35)] sm:p-5">
-          <label htmlFor="idea" className="text-sm font-semibold">
-            ما فكرة قصتك؟
-          </label>
-          <textarea
-            {...FIELDS.generateBook.idea}
-            id="idea"
-            value={idea}
-            onChange={(event) => {
-              setIdea(event.target.value);
-              if (casts) clearCasts();
-            }}
-            rows={3}
-            placeholder="مثال: بحّار عجوز يجد خريطة لكنز يتحرك مكانه كل ليلة…"
-            className="mt-2 w-full resize-none rounded-lg border border-[var(--border)] bg-[var(--bg-deep)] px-3 py-3 text-base leading-relaxed text-[var(--text)] placeholder:text-[var(--dim)] focus:border-[var(--accent)] focus:outline-none"
-          />
-          {ideaError && (
-            <p role="alert" className="mt-2 text-sm text-red-300">
-              {ideaError}
-            </p>
-          )}
-
-          <div className="mt-3 flex flex-wrap gap-2">
-            {IDEA_SUGGESTIONS.map((suggestion) => (
-              <button
-                key={suggestion}
-                type="button"
-                onClick={() => {
-                  setIdea(suggestion);
-                  setIdeaError("");
-                  if (casts) clearCasts();
-                }}
-                className="rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-[13px] text-[var(--dim)] transition-colors hover:text-[var(--text)]"
-              >
-                {suggestion}
-              </button>
-            ))}
-          </div>
-
-          <div className="mt-5">
-            <label htmlFor="hero-names" className="text-sm font-semibold">
-              أسماء الأبطال
-            </label>
-            <input
-              id="hero-names"
-              value={heroNamesText}
-              onChange={(event) => setHeroNamesText(event.target.value)}
-              placeholder="مثال: ليلى، العم سالم، القبطان راشد"
-              aria-describedby="hero-names-hint"
-              className="mt-2 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-deep)] px-3 py-2.5 text-base text-[var(--text)] placeholder:text-[var(--dim)] focus:border-[var(--accent)] focus:outline-none"
-            />
-            <p id="hero-names-hint" className="mt-1.5 text-[13px] leading-relaxed text-[var(--dim)]">
-              اكتب أسماء أبطالك مفصولة بفاصلة، أو اتركها فارغة وسنقترح لك أسماء مبنية على قصتك
-              تختار منها — لن تُكتب القصة قبل أن تعتمد الأسماء.
-            </p>
-          </div>
-
-          <div className="mt-5">
-            <span className="text-sm font-semibold">نوع القصة</span>
-            <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="نوع القصة">
-              {GENRES.map((g) => (
-                <button
-                  key={g}
-                  type="button"
-                  aria-pressed={genre === g}
-                  onClick={() => {
-                    setGenre(g);
-                    if (casts) clearCasts();
-                  }}
-                  className={`rounded-full px-4 py-2 text-sm font-medium transition-colors ${
-                    genre === g
-                      ? "bg-[var(--accent)] text-[var(--on-accent)]"
-                      : "border border-[var(--border)] bg-[var(--surface-2)] text-[var(--dim)] hover:text-[var(--text)]"
-                  }`}
-                >
-                  {g}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label htmlFor="audience" className="text-sm font-semibold">
-                الجمهور
-              </label>
-              <select
-                id="audience"
-                value={audience}
-                onChange={(event) => {
-                  setAudience(event.target.value as (typeof AUDIENCES)[number]);
-                  if (casts) clearCasts();
-                }}
-                className="mt-2 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-deep)] px-3 py-2.5 text-base text-[var(--text)] focus:border-[var(--accent)] focus:outline-none"
-              >
-                {AUDIENCES.map((a) => (
-                  <option key={a} value={a}>
-                    {a}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="length" className="text-sm font-semibold">
-                طول الكتاب
-              </label>
-              <select
-                id="length"
-                value={length}
-                onChange={(event) => setLength(event.target.value as (typeof LENGTHS)[number]["value"])}
-                className="mt-2 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-deep)] px-3 py-2.5 text-base text-[var(--text)] focus:border-[var(--accent)] focus:outline-none"
-              >
-                {LENGTHS.map((l) => (
-                  <option key={l.value} value={l.value}>
-                    {l.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
+      )}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <span style={{ color: "var(--dim)" }}>كود دعوة المجموعة:</span>
+        <code
+          className="rounded-xl border px-4 py-2 text-lg font-bold tracking-widest"
+          style={{ borderColor: "var(--border)", background: "var(--input-bg)" }}
+          dir="ltr"
+        >
+          {data?.code || book.groupCode}
+        </code>
+        <button
+          type="button"
+          className="btn-ghost px-4 py-2"
+          onClick={() =>
+            void copyText(
+              `تعال نكتب كتابًا جماعيًا معًا في موقع قصص 👥 ادخل مكتبتك وحط كود دعوة المجموعة: ${data?.code || book.groupCode}`,
+              notify,
+              "نُسخت دعوة المجموعة، أرسلها لمن تبغاه ينضم",
+            )
+          }
+        >
+          انسخ دعوة المجموعة
+        </button>
+        {!book.isOwner && (
           <button
             type="button"
-            onClick={() => setShowDetails((v) => !v)}
-            aria-expanded={showDetails}
-            className="mt-4 inline-flex items-center gap-1 text-sm font-medium text-[var(--violet)]"
+            className="btn-ghost px-4 py-2"
+            style={{ color: "#e0655a" }}
+            disabled={leave.isPending}
+            onClick={() => leave.mutate()}
           >
-            <Plus className={`h-4 w-4 transition-transform ${showDetails ? "rotate-45" : ""}`} aria-hidden="true" />
-            تفاصيل إضافية: مكان وزمان الأحداث
+            مغادرة المجموعة
           </button>
-          {showDetails && (
-            <div className="mt-3">
-              <label htmlFor="setting" className="text-sm font-semibold">
-                مكان وزمان الأحداث (اختياري)
+        )}
+      </div>
+
+      {data && (
+        <ul className="mt-4 flex flex-wrap gap-2" aria-label="أعضاء المجموعة">
+          {data.members.map((m, i) => (
+            <li
+              key={i}
+              className="rounded-full border px-3 py-1.5 text-sm font-semibold"
+              style={{ borderColor: "var(--border)", background: "var(--input-bg)" }}
+            >
+              {m.displayName}
+              {m.role === "owner" ? " 👑 صاحب الكتاب" : ""}
+              {m.isYou ? " (أنت)" : ""}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <div className="mt-5">
+        <button
+          type="button"
+          className="btn-cine px-6 py-2.5"
+          aria-expanded={showWrite}
+          onClick={() => setShowWrite(!showWrite)}
+        >
+          ✍️ اكتب فصلًا بنفسك للمجموعة
+        </button>
+        {showWrite && (
+          <div className="mt-4 space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="groupChTitle" className="mb-1 block font-semibold">
+                  عنوان الفصل
+                </label>
+                <input
+                  id="groupChTitle"
+                  {...FIELDS.addManualChapter.title}
+                  className="field"
+                  value={chTitle}
+                  onChange={(e) => setChTitle(e.target.value)}
+                  placeholder="عنوان فصلك"
+                />
+              </div>
+              <div>
+                <label htmlFor="groupChPlace" className="mb-1 block font-semibold">
+                  مكان الفصل (اختياري)
+                </label>
+                <input
+                  id="groupChPlace"
+                  {...FIELDS.addManualChapter.place}
+                  className="field"
+                  value={chPlace}
+                  onChange={(e) => setChPlace(e.target.value)}
+                  placeholder="أين تدور أحداثه؟"
+                />
+              </div>
+            </div>
+            <div>
+              <label htmlFor="groupChContent" className="mb-1 block font-semibold">
+                نص الفصل — {fmt(chContent.split(/\s+/).filter(Boolean).length)} كلمة
               </label>
-              <input
-                {...FIELDS.generateBook.setting}
-                id="setting"
-                value={setting}
-                onChange={(event) => {
-                  setSetting(event.target.value);
-                  if (casts) clearCasts();
-                }}
-                placeholder="مثال: مدينة ساحلية قديمة"
-                className="mt-2 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-deep)] px-3 py-2.5 text-base text-[var(--text)] placeholder:text-[var(--dim)] focus:border-[var(--accent)] focus:outline-none"
+              <textarea
+                id="groupChContent"
+                {...FIELDS.addManualChapter.content}
+                className="field text-lg leading-loose"
+                style={{ fontFamily: "var(--font-serif)", minHeight: 220 }}
+                value={chContent}
+                onChange={(e) => setChContent(e.target.value)}
+                placeholder="اكتب فصلك هنا… فقرات منفصلة، والحوار بين «» في أسطر مستقلة"
               />
             </div>
-          )}
+            <button
+              type="button"
+              className="btn-cine px-6 py-3"
+              disabled={addChapter.isPending || !chTitle.trim() || !chContent.trim()}
+              onClick={() => addChapter.mutate()}
+            >
+              {addChapter.isPending ? "يُحفظ الفصل…" : "أضف الفصل إلى الكتاب"}
+            </button>
+          </div>
+        )}
+      </div>
 
-          <button
-            type="button"
-            onClick={submit}
-            disabled={busy}
-            className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-5 py-3.5 text-base font-bold text-[var(--on-accent)] shadow-[0_8px_24px_rgba(223,175,78,0.35)] transition-opacity disabled:opacity-70"
-          >
-            {suggest.isPending ? (
-              <>
-                <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
-                جارٍ اقتراح أسماء تناسب قصتك…
-              </>
-            ) : generate.isPending ? (
-              <>
-                <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
-                جارٍ تأليف كتابك ورسم صوره…
-              </>
-            ) : manualNames.length > 0 ? (
-              <>
-                <Sparkles className="h-5 w-5" aria-hidden="true" />
-                اصنع كتابي
-              </>
-            ) : (
-              <>
-                <Users className="h-5 w-5" aria-hidden="true" />
-                اقترح أسماء الأبطال أولًا
-              </>
-            )}
-          </button>
-          {generate.isPending && (
-            <p className="mt-3 flex items-center justify-center gap-1.5 text-center text-sm text-[var(--dim)]" role="status">
-              نكتب الفصول ونرسم الغلاف وصورة لكل فصل
-              <span className="quill-dot inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-              <span className="quill-dot inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-              <span className="quill-dot inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
-              <span>قد يستغرق الأمر بضع دقائق</span>
-            </p>
-          )}
-          {formError && (
-            <p role="alert" className="mt-3 text-center text-sm text-red-300">
-              {formError}
-            </p>
-          )}
-
-          {/* Name suggestions: the story waits until the user approves a cast */}
-          {casts && (
-            <div ref={castsRef} className="mt-6 scroll-mt-6 border-t border-[var(--border)] pt-5">
-              <div className="flex items-center gap-2">
-                <Users className="h-5 w-5 text-[var(--accent)]" aria-hidden="true" />
-                <h2 className="font-book text-xl font-bold">اختر أسماء أبطالك</h2>
-              </div>
-              <p className="mt-1.5 text-sm leading-relaxed text-[var(--dim)]">
-                هذه الأسماء مبنية على فكرة قصتك وعالمها. اختر مجموعة، وعدّل أي اسم يعجبك تغييره،
-                ثم اعتمدها لتبدأ كتابة الكتاب.
-              </p>
-
-              <div className="mt-4 space-y-3" role="group" aria-label="مجموعات الأسماء المقترحة">
-                {casts.map((cast, castIndex) => {
-                  const isSelected = castIndex === selectedCast;
-                  return (
-                    <div
-                      key={`${cast.label}-${castIndex}`}
-                      className={`rounded-[var(--radius)] border p-4 transition-colors ${
-                        isSelected
-                          ? "border-[var(--accent)] bg-[var(--surface-2)]"
-                          : "border-[var(--border)] bg-[var(--bg-deep)]"
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        aria-pressed={isSelected}
-                        aria-label={`اختيار مجموعة ${cast.label}`}
-                        onClick={() => pickCast(casts, castIndex)}
-                        className="flex w-full items-center gap-2 text-right"
-                      >
-                        <span
-                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border ${
-                            isSelected
-                              ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--on-accent)]"
-                              : "border-[var(--border)] text-transparent"
-                          }`}
-                          aria-hidden="true"
-                        >
-                          <Check className="h-4 w-4" />
-                        </span>
-                        <span className="font-book text-lg font-bold">{cast.label}</span>
-                        {!isSelected && (
-                          <span className="truncate text-sm text-[var(--dim)]">
-                            {cast.characters.map((c) => c.name).join("، ")}
-                          </span>
-                        )}
-                      </button>
-
-                      {isSelected && (
-                        <div className="mt-3 space-y-3">
-                          {castCharacters.map((character, index) => (
-                            <div key={`${character.role}-${index}`} className="flex gap-3">
-                              <div className="w-32 shrink-0 sm:w-40">
-                                <label
-                                  htmlFor={`cast-name-${index}`}
-                                  className="text-xs font-semibold text-[var(--accent)]"
-                                >
-                                  {character.role}
-                                </label>
-                                <input
-                                  {...FIELDS.generateBook.characters.name}
-                                  id={`cast-name-${index}`}
-                                  value={character.name}
-                                  onChange={(event) =>
-                                    setCastCharacters((prev) =>
-                                      prev.map((c, i) =>
-                                        i === index ? { ...c, name: event.target.value } : c,
-                                      ),
-                                    )
-                                  }
-                                  aria-label={`اسم ${character.role}`}
-                                  className="font-book mt-1 w-full rounded-lg border border-[var(--border)] bg-[var(--bg-deep)] px-3 py-2 text-lg font-bold text-[var(--text)] focus:border-[var(--accent)] focus:outline-none"
-                                />
-                              </div>
-                              <p className="min-w-0 flex-1 pt-5 text-[13px] leading-relaxed text-[var(--dim)]">
-                                {character.reason}
-                              </p>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              {namesError && (
-                <p role="alert" className="mt-3 text-sm text-red-300">
-                  {namesError}
-                </p>
-              )}
-
-              <div className="mt-4 flex flex-col gap-3 sm:flex-row">
-                <button
-                  type="button"
-                  onClick={confirmCast}
-                  disabled={busy}
-                  className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-3 text-sm font-bold text-[var(--on-accent)] disabled:opacity-70"
-                >
-                  {generate.isPending ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                      جارٍ تأليف كتابك ورسم صوره…
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="h-4 w-4" aria-hidden="true" />
-                      اعتمد هذه الأسماء واصنع الكتاب
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => suggest.mutate()}
-                  disabled={busy}
-                  className="flex items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-4 py-3 text-sm font-semibold disabled:opacity-70"
-                >
-                  {suggest.isPending ? (
-                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                  )}
-                  اقترح أسماء أخرى
-                </button>
-              </div>
+      <h4 className="mt-7 text-xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+        نقاش المجموعة
+      </h4>
+      <div className="mt-3 max-h-80 space-y-2 overflow-y-auto pe-1">
+        {groupQuery.isPending ? (
+          <p className="ink-pulse" style={{ color: "var(--dim)" }}>نفتح نقاش المجموعة…</p>
+        ) : data && data.messages.length > 0 ? (
+          data.messages.map((m) => (
+            <div
+              key={m.id}
+              className="rounded-2xl border px-4 py-2.5"
+              style={{
+                borderColor: "var(--border)",
+                background: m.isYou
+                  ? "color-mix(in srgb, var(--sea) 22%, transparent)"
+                  : "var(--input-bg)",
+              }}
+            >
+              <strong className="text-sm" style={{ color: "var(--accent)" }}>
+                {m.authorName}
+                {m.isYou ? " (أنت)" : ""}
+              </strong>
+              <p className="leading-relaxed">{m.body}</p>
             </div>
-          )}
-        </div>
-      </section>
-
-      {/* Library */}
-      <section className="mt-12">
-        <div className="flex items-center gap-2">
-          <Library className="h-5 w-5 text-[var(--accent)]" aria-hidden="true" />
-          <h2 className="font-book text-2xl font-bold">مكتبتي</h2>
-          {bookList.length > 0 && <span className="text-sm text-[var(--dim)]">{bookList.length} كتاب</span>}
-        </div>
-
-        {books.isPending && <p className="mt-6 text-sm text-[var(--dim)]">جارٍ فتح المكتبة…</p>}
-        {books.isError && (
-          <p className="mt-6 text-sm text-red-300" role="alert">
-            تعذّر تحميل مكتبتك. أعد فتح الصفحة وحاول مجددًا.
+          ))
+        ) : (
+          <p style={{ color: "var(--dim)" }}>
+            لا رسائل بعد. ابدأ النقاش: من يكتب الفصل الأول؟ وش نهاية القصة؟
           </p>
         )}
-        {books.isSuccess && bookList.length === 0 && (
-          <div className="mt-6 rounded-[var(--radius)] border border-dashed border-[var(--border)] px-5 py-10 text-center">
-            <BookOpen className="mx-auto h-8 w-8 text-[var(--dim)]" aria-hidden="true" />
-            <p className="font-book mt-3 text-xl">رفّك فارغ حتى الآن</p>
-            <p className="mx-auto mt-2 max-w-sm text-sm leading-relaxed text-[var(--dim)]">
-              أول كتاب يبدأ من فكرة. اكتب فكرتك في الأعلى، واختر أسماء أبطالك، وسيظهر كتابك هنا
-              بغلافه وفصوله المصوّرة جاهزًا للقراءة.
-            </p>
-          </div>
-        )}
-        {bookList.length > 0 && (
-          <div className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-3 sm:gap-5">
-            {bookList.map((book) => (
-              <button
-                key={book.id}
-                type="button"
-                onClick={() => onOpenBook(book.id)}
-                aria-label={`قراءة كتاب ${book.title}`}
-                className="group text-right"
-              >
-                <BookCover book={book} />
-                <div className="mt-2.5 px-0.5">
-                  <div className="font-book truncate text-[15px] font-bold leading-snug">{book.title}</div>
-                  <div className="mt-0.5 truncate text-xs text-[var(--dim)]">{book.summary}</div>
-                </div>
-              </button>
-            ))}
-          </div>
-        )}
-      </section>
-    </main>
+      </div>
+      <form
+        className="mt-3 flex gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (message.trim()) post.mutate();
+        }}
+      >
+        <label htmlFor="groupMessage" className="sr-only">
+          رسالة للمجموعة
+        </label>
+        <input
+          id="groupMessage"
+          {...FIELDS.postMessage.body}
+          className="field flex-1"
+          value={message}
+          onChange={(e) => setMessage(e.target.value)}
+          placeholder="اكتب رسالة لمجموعتك…"
+        />
+        <button type="submit" className="btn-cine shrink-0 px-5 py-2.5" disabled={post.isPending || !message.trim()}>
+          أرسل
+        </button>
+      </form>
+    </section>
   );
 }
 
-/**
- * Novel-style chapter body: separate paragraphs with breathing room,
- * dialogue on its own lines, scene breaks as a centred ornament, and a
- * first-line indent on narrative paragraphs like a printed novel.
- */
-function ChapterText({ content, fontScale }: { content: string; fontScale: number }) {
-  const paragraphs = content
-    .split(/\n+/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-  return (
-    <div
-      className="font-book mt-5 space-y-4 text-justify leading-[2.1]"
-      style={{ fontSize: `${Math.round(19 * fontScale)}px` }}
-    >
-      {paragraphs.map((paragraph, index) => {
-        if (/^(\*\*\*|✦+|• • •)$/.test(paragraph)) {
-          return (
-            <div key={index} className="py-1 text-center text-[var(--page-dim)]" aria-hidden="true">
-              ✦ ✦ ✦
-            </div>
-          );
-        }
-        const isDialogue = paragraph.startsWith("«") || paragraph.startsWith("—");
-        return (
-          <p
-            key={index}
-            style={{ textIndent: index === 0 || isDialogue ? "0" : "1.4em" }}
-          >
-            {paragraph}
-          </p>
-        );
-      })}
-    </div>
-  );
-}
+/* ---------------- writing studio (write it yourself + AI assistant) ---------------- */
 
-function ReaderView({ bookId, onBack }: { bookId: number; onBack: () => void }) {
+function WritingStudio({
+  token,
+  user,
+  books,
+  initialBookId,
+  notify,
+  onOpenBook,
+}: {
+  token: string;
+  user: User;
+  books: Book[];
+  initialBookId: number | null;
+  notify: (msg: string) => void;
+  onOpenBook: (id: number) => void;
+}) {
   const queryClient = useQueryClient();
+  const manualBooks = books.filter((b) => b.isManual);
+  const [selectedId, setSelectedId] = useState<number | null>(initialBookId);
+  const [newTitle, setNewTitle] = useState("");
+  const [newIdea, setNewIdea] = useState("");
+  const [newGenre, setNewGenre] = useState("");
+  const [newGroup, setNewGroup] = useState(false);
+
+  const [metaTitle, setMetaTitle] = useState("");
+  const [metaSummary, setMetaSummary] = useState("");
+  const [editingChapterId, setEditingChapterId] = useState<number | null>(null);
+  const [chTitle, setChTitle] = useState("");
+  const [chContent, setChContent] = useState("");
+  const [question, setQuestion] = useState("");
+  const [answer, setAnswer] = useState("");
+  const [answerMode, setAnswerMode] = useState<string>("");
+  const textRef = useRef<HTMLTextAreaElement | null>(null);
+
   const bookQuery = useQuery({
-    queryKey: ["book", bookId],
-    queryFn: () => api.getBook({ id: bookId }),
+    queryKey: ["book", token, selectedId],
+    queryFn: () => api.getBook({ token, bookId: selectedId ?? 0 }),
+    enabled: selectedId !== null,
   });
   const book = bookQuery.data?.book ?? null;
+  const chapters = bookQuery.data?.chapters ?? [];
 
-  const [fontScale, setFontScale] = useState(1);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [actionError, setActionError] = useState("");
-  const chapterRefs = useRef<Map<number, HTMLElement>>(new Map());
+  useEffect(() => {
+    if (book) {
+      setMetaTitle(book.title);
+      setMetaSummary(book.summary);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [book?.id]);
 
-  const extend = useMutation({
-    mutationFn: async () => await api.extendBook({ id: bookId }),
-    onSuccess: () => {
-      setActionError("");
-      queryClient.invalidateQueries({ queryKey: ["book", bookId] });
-      queryClient.invalidateQueries({ queryKey: ["books"] });
-    },
-    onError: () => setActionError("تعذّرت كتابة الفصل الجديد الآن. حاول مرة أخرى بعد قليل."),
-  });
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["books", token] });
+    void queryClient.invalidateQueries({ queryKey: ["book", token, selectedId] });
+    void queryClient.invalidateQueries({ queryKey: ["public", token] });
+  };
 
-  const drawImages = useMutation({
-    mutationFn: async () => await api.generateBookImages({ id: bookId }),
-    onSuccess: (result) => {
-      queryClient.invalidateQueries({ queryKey: ["book", bookId] });
-      queryClient.invalidateQueries({ queryKey: ["books"] });
-      setActionError(
-        result.stillMissing > 0
-          ? "رُسمت بعض الصور وتعذّر رسم الباقي الآن. جرّب زر رسم الصور مرة أخرى بعد قليل."
-          : "",
+  const create = useMutation({
+    mutationFn: () =>
+      api.createManualBook({
+        token,
+        title: newTitle.trim(),
+        idea: newIdea.trim(),
+        genre: newGenre,
+        audience: "",
+        setting: "",
+        group: newGroup,
+      }),
+    onSuccess: (data) => {
+      setNewTitle("");
+      setNewIdea("");
+      setNewGroup(false);
+      setSelectedId(data.book.id);
+      setEditingChapterId(null);
+      setChTitle("");
+      setChContent("");
+      invalidate();
+      notify(
+        data.book.isGroup
+          ? `أُنشئ كتابك الجماعي، كود دعوة المجموعة: ${data.book.groupCode}`
+          : "أُنشئ كتابك، ابدأ كتابة فصلك الأول ✍️",
       );
     },
-    onError: () => setActionError("تعذّر رسم الصور الآن. حاول مرة أخرى بعد قليل."),
+    onError: (e) => notify(e instanceof Error ? e.message : "تعذّر إنشاء الكتاب"),
   });
 
-  const remove = useMutation({
-    mutationFn: async () => await api.deleteBook({ id: bookId }),
+  const saveMeta = useMutation({
+    mutationFn: () =>
+      api.updateBookMeta({
+        token,
+        bookId: selectedId ?? 0,
+        title: metaTitle.trim(),
+        summary: metaSummary.trim(),
+        genre: book?.genre ?? "",
+      }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["books"] });
-      onBack();
+      invalidate();
+      notify("حُفظ عنوان الكتاب وملخصه");
     },
-    onError: () => setActionError("تعذّر حذف الكتاب. حاول مرة أخرى."),
+    onError: (e) => notify(e instanceof Error ? e.message : "تعذّر الحفظ"),
   });
 
-  const downloadText = useMemo(() => {
-    if (!book) return "";
-    const parts = [book.title, "", `النوع: ${book.genre} · الجمهور: ${book.audience}`, "", book.summary, ""];
-    for (const chapter of book.chapters) {
-      parts.push("", `الفصل ${chapter.position}: ${chapter.title}`, "", chapter.content);
+  const saveChapter = useMutation({
+    mutationFn: async () =>
+      editingChapterId !== null
+        ? await api.updateChapter({
+            token,
+            bookId: selectedId ?? 0,
+            chapterId: editingChapterId,
+            title: chTitle.trim(),
+            content: chContent.trim(),
+          })
+        : await api.addManualChapter({
+            token,
+            bookId: selectedId ?? 0,
+            title: chTitle.trim(),
+            content: chContent.trim(),
+            place: "",
+          }),
+    onSuccess: () => {
+      invalidate();
+      notify(editingChapterId !== null ? "حُفظ تعديل الفصل" : "حُفظ فصلك الجديد");
+      setEditingChapterId(null);
+      setChTitle("");
+      setChContent("");
+    },
+    onError: (e) => notify(e instanceof Error ? e.message : "تعذّر حفظ الفصل"),
+  });
+
+  const ask = useMutation({
+    mutationFn: (mode: "ask" | "evaluate" | "polish" | "continue" | "titles") =>
+      api.askAssistant({
+        token,
+        bookId: selectedId,
+        title: metaTitle || newTitle,
+        idea: book?.idea || newIdea,
+        draft: chContent,
+        question: mode === "ask" ? question.trim() : "",
+        mode,
+      }),
+    onSuccess: (data, mode) => {
+      setAnswer(data.answer);
+      setAnswerMode(mode);
+    },
+    onError: (e) => notify(e instanceof Error ? e.message : "تعذّر سؤال المساعد"),
+  });
+
+  const openChapter = async (chapterId: number) => {
+    if (selectedId === null) return;
+    try {
+      const data = await api.getChapter({ token, bookId: selectedId, chapterId });
+      setEditingChapterId(chapterId);
+      setChTitle(data.chapter.title);
+      setChContent(data.chapter.content);
+      setAnswer("");
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "تعذّر فتح الفصل");
     }
-    return parts.join("\n");
-  }, [book]);
-
-  const download = () => {
-    if (!book) return;
-    const blob = new Blob([downloadText], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${book.title}.txt`;
-    link.click();
-    URL.revokeObjectURL(url);
   };
 
-  const scrollToChapter = (position: number) => {
-    chapterRefs.current.get(position)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const insertSnippet = (snippet: string) => {
+    const el = textRef.current;
+    if (!el) {
+      setChContent(chContent + snippet);
+      return;
+    }
+    const start = el.selectionStart ?? chContent.length;
+    const end = el.selectionEnd ?? chContent.length;
+    const next = chContent.slice(0, start) + snippet + chContent.slice(end);
+    setChContent(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + snippet.length;
+      el.setSelectionRange(pos, pos);
+    });
   };
 
-  const missingImages = book
-    ? (book.coverUrl ? 0 : 1) + book.chapters.filter((c) => !c.imageUrl).length
-    : 0;
+  const fixPunctuation = () => {
+    setChContent(
+      chContent
+        .replace(/,/g, "،")
+        .replace(/\?/g, "؟")
+        .replace(/\.\.\./g, "…")
+        .replace(/[ \t]+/g, " "),
+    );
+    notify("ضُبطت علامات الترقيم العربية في مسودتك");
+  };
+
+  const words = chContent.split(/\s+/).filter(Boolean).length;
+  const readingMinutes = Math.max(1, Math.round(words / 180));
 
   return (
-    <main className="mx-auto w-full max-w-3xl px-4 pb-20">
-      <div className="sticky top-0 z-10 -mx-4 border-b border-[var(--border)] bg-[var(--bg)]/95 px-4 pt-safe backdrop-blur">
-        <div className="flex items-center gap-2 py-3">
+    <section className="fade-rise">
+      <h2 className="text-3xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+        ✍️ اكتب قصتك بنفسك
+      </h2>
+      <p className="mt-1" style={{ color: "var(--dim)" }}>
+        مساحة كتابة كاملة بأدوات تساعدك، ومساعد ذكاء تقدر تسأله عن قصتك وفكرتها وهل تحتاج تعديلًا.
+        الكتابة اليدوية لا تُحسب من حد قصص الذكاء اليومي.
+      </p>
+
+      <div className="panel mt-5 p-5 sm:p-6">
+        <h3 className="text-xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+          كتاب يدوي جديد
+        </h3>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <div>
+            <label htmlFor="manualTitle" className="mb-1 block font-semibold">
+              عنوان الكتاب
+            </label>
+            <input
+              id="manualTitle"
+              {...FIELDS.createManualBook.title}
+              className="field"
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder="عنوان قصتك"
+            />
+          </div>
+          <div>
+            <label htmlFor="manualGenre" className="mb-1 block font-semibold">
+              النوع
+            </label>
+            <select
+              id="manualGenre"
+              className="field"
+              value={newGenre}
+              onChange={(e) => setNewGenre(e.target.value)}
+            >
+              {GENRES.map((g) => (
+                <option key={g || "none"} value={g}>
+                  {g || "بدون تحديد"}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="mt-3">
+          <label htmlFor="manualIdea" className="mb-1 block font-semibold">
+            فكرة القصة / ملخصها
+          </label>
+          <textarea
+            id="manualIdea"
+            {...FIELDS.createManualBook.idea}
+            className="field"
+            style={{ minHeight: 80 }}
+            value={newIdea}
+            onChange={(e) => setNewIdea(e.target.value)}
+            placeholder="اكتب فكرتك هنا، ومساعد الذكاء بيقرأها إذا سألته عنها"
+          />
+        </div>
+        <label className="mt-3 flex cursor-pointer items-center gap-3">
+          <input
+            type="checkbox"
+            aria-label="كتاب جماعي يدوي"
+            className="h-5 w-5 accent-[#0b6fa4]"
+            checked={newGroup}
+            onChange={(e) => setNewGroup(e.target.checked)}
+          />
+          <span>
+            <strong>👥 كتاب جماعي</strong>{" "}
+            <span style={{ color: "var(--dim)" }}>
+              (٢ إلى ٨ أشخاص يكتبونه معًا بكود دعوة)
+            </span>
+          </span>
+        </label>
+        <div className="mt-4 flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={onBack}
-            aria-label="رجوع إلى المكتبة"
-            className="flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-medium"
+            className="btn-cine px-6 py-3"
+            disabled={create.isPending || !newTitle.trim()}
+            onClick={() => create.mutate()}
           >
-            <ChevronRight className="h-4 w-4" aria-hidden="true" />
-            المكتبة
+            {create.isPending ? "لحظة…" : "أنشئ الكتاب وابدأ الكتابة"}
           </button>
-          <span className="font-book min-w-0 flex-1 truncate text-lg font-bold">
-            {book?.title ?? "جارٍ التحميل…"}
-          </span>
-          <div className="flex items-center gap-1" role="group" aria-label="حجم خط القراءة">
-            <button
-              type="button"
-              aria-label="تصغير خط القراءة"
-              onClick={() => setFontScale((s) => Math.max(0.85, +(s - 0.1).toFixed(2)))}
-              className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 text-xs font-bold"
-            >
-              أ−
-            </button>
-            <button
-              type="button"
-              aria-label="تكبير خط القراءة"
-              onClick={() => setFontScale((s) => Math.min(1.4, +(s + 0.1).toFixed(2)))}
-              className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-2 text-base font-bold"
-            >
-              أ+
-            </button>
-          </div>
+          <button
+            type="button"
+            className="btn-ghost px-5 py-3"
+            disabled={ask.isPending || (!newIdea.trim() && !newTitle.trim())}
+            onClick={() => {
+              setSelectedId(null);
+              ask.mutate("evaluate");
+            }}
+          >
+            🤖 اسأل الذكاء: هل فكرتي تحتاج تعديلًا؟
+          </button>
         </div>
       </div>
 
-      {bookQuery.isPending && <p className="mt-10 text-center text-sm text-[var(--dim)]">جارٍ فتح الكتاب…</p>}
-      {bookQuery.isError && (
-        <p className="mt-10 text-center text-sm text-red-300" role="alert">
-          تعذّر فتح هذا الكتاب. ارجع إلى المكتبة وحاول مجددًا.
-        </p>
-      )}
-      {bookQuery.isSuccess && !book && (
-        <p className="mt-10 text-center text-sm text-[var(--dim)]">هذا الكتاب غير موجود في مكتبتك.</p>
+      {manualBooks.length > 0 && (
+        <div className="mt-5 flex flex-wrap gap-2" role="tablist" aria-label="كتبي اليدوية">
+          {manualBooks.map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              role="tab"
+              aria-selected={selectedId === b.id}
+              className={selectedId === b.id ? "btn-cine px-5 py-2.5" : "btn-ghost px-5 py-2.5"}
+              onClick={() => {
+                setSelectedId(b.id);
+                setEditingChapterId(null);
+                setChTitle("");
+                setChContent("");
+                setAnswer("");
+              }}
+            >
+              {b.isGroup ? "👥 " : "✍️ "}
+              {b.title} · {fmt(b.chapterCount)} فصل
+            </button>
+          ))}
+        </div>
       )}
 
-      {book && (
-        <>
-          {/* Cover + about */}
-          <section className="mt-6 grid grid-cols-[110px_1fr] gap-5 sm:grid-cols-[170px_1fr]">
-            <BookCover book={book} large />
-            <div className="min-w-0">
-              <h1 className="font-book text-3xl font-bold leading-tight">{book.title}</h1>
-              <div className="mt-2 flex flex-wrap gap-2 text-xs text-[var(--dim)]">
-                <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1">{book.genre}</span>
-                <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1">
-                  الجمهور: {book.audience}
-                </span>
-                <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1">
-                  {book.chapters.length} فصول
-                </span>
-                <span className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1">
-                  {new Date(book.created_at).toLocaleDateString("ar", { dateStyle: "medium" })}
-                </span>
-              </div>
-              <p className="mt-3 text-[15px] leading-relaxed text-[var(--dim)]">{book.summary}</p>
-              <p className="mt-2 text-[13px] leading-relaxed text-[var(--dim)]">
-                <span className="font-semibold text-[var(--text)]">الفكرة الأصلية: </span>
-                {book.idea}
-              </p>
-              {book.heroName && (
-                <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--dim)]">
-                  <span className="font-semibold text-[var(--text)]">الأبطال: </span>
-                  {book.heroName}
-                </p>
-              )}
+      {selectedId !== null && book && (
+        <div className="panel mt-5 p-5 sm:p-6">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="metaTitle" className="mb-1 block font-semibold">
+                عنوان الكتاب
+              </label>
+              <input
+                id="metaTitle"
+                {...FIELDS.updateBookMeta.title}
+                className="field"
+                value={metaTitle}
+                onChange={(e) => setMetaTitle(e.target.value)}
+                disabled={!book.isOwner}
+              />
             </div>
-          </section>
-
-          {missingImages > 0 && (
-            <section className="mt-6 flex flex-col items-center gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-4 py-4 text-center sm:flex-row sm:text-right">
-              <p className="flex-1 text-sm leading-relaxed text-[var(--dim)]">
-                {book.coverUrl
-                  ? "بعض صور فصول هذا الكتاب لم تُرسم بعد."
-                  : "هذا الكتاب بلا غلاف مرسوم وصور فصول بعد."}{" "}
-                ارسمها الآن من أحداث القصة وشخصياتها.
-              </p>
+            <div>
+              <label htmlFor="metaSummary" className="mb-1 block font-semibold">
+                ملخص الكتاب
+              </label>
+              <input
+                id="metaSummary"
+                {...FIELDS.updateBookMeta.summary}
+                className="field"
+                value={metaSummary}
+                onChange={(e) => setMetaSummary(e.target.value)}
+                disabled={!book.isOwner}
+                placeholder="ملخص يظهر للقراء عند النشر"
+              />
+            </div>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {book.isOwner && (
               <button
                 type="button"
-                onClick={() => drawImages.mutate()}
-                disabled={drawImages.isPending}
-                className="flex shrink-0 items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-bold text-[var(--on-accent)] disabled:opacity-70"
+                className="btn-ghost px-5 py-2.5"
+                disabled={saveMeta.isPending || !metaTitle.trim()}
+                onClick={() => saveMeta.mutate()}
               >
-                {drawImages.isPending ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                    جارٍ رسم الصور…
-                  </>
-                ) : (
-                  <>
-                    <ImagePlus className="h-4 w-4" aria-hidden="true" />
-                    ارسم الغلاف وصور الفصول
-                  </>
-                )}
+                احفظ العنوان والملخص
               </button>
-            </section>
-          )}
+            )}
+            <button type="button" className="btn-ghost px-5 py-2.5" onClick={() => onOpenBook(book.id)}>
+              افتح صفحة الكتاب (غلاف، نشر، PDF)
+            </button>
+            <span className="self-center text-sm" style={{ color: "var(--dim)" }}>
+              {fmt(book.wordCount)} كلمة في {fmt(chapters.length)} فصل
+              {book.isGroup ? ` · 👥 ${fmt(book.memberCount)} من ٨ أعضاء` : ""}
+            </span>
+          </div>
 
-          {book.characters.length > 0 && (
-            <section className="mt-8">
-              <div className="flex items-center gap-2">
-                <Users className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-                <h2 className="font-book text-xl font-bold">شخصيات الكتاب</h2>
-              </div>
-              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {book.characters.map((character) => (
-                  <div
-                    key={character.name}
-                    className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-3.5"
-                  >
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="font-book text-lg font-bold">{character.name}</span>
-                      <span className="text-xs text-[var(--accent)]">{character.role}</span>
-                    </div>
-                    <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">{character.description}</p>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* Table of contents */}
-          <nav className="mt-8" aria-label="فصول الكتاب">
-            <h2 className="font-book text-xl font-bold">الفصول</h2>
-            <ol className="mt-3 space-y-2">
-              {book.chapters.map((chapter) => (
-                <li key={chapter.id}>
+          {chapters.length > 0 && (
+            <ol className="mt-5 space-y-2">
+              {chapters.map((ch) => (
+                <li key={ch.id}>
                   <button
                     type="button"
-                    onClick={() => scrollToChapter(chapter.position)}
-                    className="flex w-full items-center gap-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-right"
+                    className="flex w-full items-center justify-between gap-3 rounded-2xl border p-3 text-right"
+                    style={{
+                      borderColor: editingChapterId === ch.id ? "var(--accent)" : "var(--border)",
+                      background: "var(--input-bg)",
+                    }}
+                    onClick={() => void openChapter(ch.id)}
+                    aria-label={`تحرير الفصل ${ch.idx + 1}: ${ch.title}`}
                   >
-                    <span className="font-book flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--accent)]">
-                      {chapter.position}
+                    <span className="font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+                      الفصل {fmt(ch.idx + 1)}: {ch.title}
+                      {ch.authorName ? ` — بقلم ${ch.authorName}` : ""}
                     </span>
-                    <span className="font-book text-[17px] font-bold">{chapter.title}</span>
+                    <span className="text-sm" style={{ color: "var(--dim)" }}>
+                      {fmt(ch.wordCount)} كلمة · تحرير
+                    </span>
                   </button>
                 </li>
               ))}
             </ol>
-          </nav>
+          )}
 
-          {/* Chapters on paper, each followed by its illustration */}
-          <div className="mt-8 space-y-6">
-            {book.chapters.map((chapter) => (
-              <article
-                key={chapter.id}
-                ref={(el) => {
-                  if (el) chapterRefs.current.set(chapter.position, el);
-                  else chapterRefs.current.delete(chapter.position);
-                }}
-                className="scroll-mt-24 rounded-[var(--radius)] bg-[var(--page)] px-5 py-7 text-[var(--page-text)] shadow-[0_18px_44px_rgba(0,0,0,0.4)] sm:px-9 sm:py-9"
-              >
-                <div className="text-center">
-                  <div className="text-xs font-semibold tracking-wide text-[var(--page-dim)]">
-                    الفصل {chapter.position}
-                  </div>
-                  <h3 className="font-book mt-1.5 text-2xl font-bold">{chapter.title}</h3>
-                  <div className="mx-auto mt-3 h-px w-16 bg-[var(--page-dim)]/50" />
-                </div>
-                <ChapterText content={chapter.content} fontScale={fontScale} />
-                {chapter.imageUrl ? (
-                  <figure className="mt-8">
-                    <img
-                      src={chapter.imageUrl}
-                      alt={`مشهد من الفصل ${chapter.position}: ${chapter.title}`}
-                      className="aspect-[16/10] w-full rounded-lg object-cover shadow-[0_10px_28px_rgba(43,33,24,0.35)]"
-                      loading="lazy"
-                    />
-                    <figcaption className="mt-2.5 text-center text-xs text-[var(--page-dim)]">
-                      مشهد من الفصل {chapter.position}: {chapter.title}
-                    </figcaption>
-                  </figure>
-                ) : (
-                  <div className="mt-8 flex items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--page-dim)]/50 px-4 py-6 text-sm text-[var(--page-dim)]">
-                    <ImagePlus className="h-4 w-4" aria-hidden="true" />
-                    صورة هذا الفصل لم تُرسم بعد
-                  </div>
-                )}
-              </article>
-            ))}
+          <h3 className="mt-6 text-xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+            {editingChapterId !== null ? "تحرير الفصل" : "فصل جديد"}
+          </h3>
+          <div className="mt-3">
+            <label htmlFor="writeChTitle" className="mb-1 block font-semibold">
+              عنوان الفصل
+            </label>
+            <input
+              id="writeChTitle"
+              {...FIELDS.addManualChapter.title}
+              className="field"
+              value={chTitle}
+              onChange={(e) => setChTitle(e.target.value)}
+              placeholder="عنوان الفصل"
+            />
           </div>
 
-          {/* Actions */}
-          <section className="mt-10 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-4">
-            <div className="flex flex-col gap-3 sm:flex-row">
+          <div className="mt-3 flex flex-wrap gap-2" aria-label="أدوات الكتابة">
+            <button type="button" className="btn-ghost px-4 py-2" onClick={() => insertSnippet("\n\n«»")}>
+              « حوار »
+            </button>
+            <button type="button" className="btn-ghost px-4 py-2" onClick={() => insertSnippet("\n\n")}>
+              فقرة جديدة
+            </button>
+            <button type="button" className="btn-ghost px-4 py-2" onClick={() => insertSnippet("\n\n❦\n\n")}>
+              ❦ فاصل مشهد
+            </button>
+            <button type="button" className="btn-ghost px-4 py-2" onClick={() => insertSnippet("…")}>
+              … حذف
+            </button>
+            <button type="button" className="btn-ghost px-4 py-2" onClick={fixPunctuation}>
+              ضبط الترقيم العربي
+            </button>
+            <span className="self-center text-sm" style={{ color: "var(--dim)" }}>
+              {fmt(words)} كلمة · قراءة حوالي {fmt(readingMinutes)} دقيقة
+            </span>
+          </div>
+
+          <label htmlFor="writeChContent" className="sr-only">
+            نص الفصل
+          </label>
+          <textarea
+            id="writeChContent"
+            ref={textRef}
+            {...FIELDS.addManualChapter.content}
+            className="field mt-2 text-lg leading-loose"
+            style={{ fontFamily: "var(--font-serif)", minHeight: 340 }}
+            value={chContent}
+            onChange={(e) => setChContent(e.target.value)}
+            placeholder={"اكتب فصلك هنا…\n\nفقرات منفصلة بسطر فارغ، والحوار بين «» في أسطر مستقلة، واهتم بالتفاصيل الصغيرة: الأصوات والروائح والضوء."}
+          />
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn-cine px-6 py-3"
+              disabled={saveChapter.isPending || !chTitle.trim() || !chContent.trim()}
+              onClick={() => saveChapter.mutate()}
+            >
+              {saveChapter.isPending
+                ? "يُحفظ…"
+                : editingChapterId !== null
+                  ? "احفظ تعديل الفصل"
+                  : "احفظ الفصل"}
+            </button>
+            {editingChapterId !== null && (
               <button
                 type="button"
-                onClick={() => extend.mutate()}
-                disabled={extend.isPending}
-                className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-3 text-sm font-bold text-[var(--on-accent)] disabled:opacity-70"
+                className="btn-ghost px-5 py-3"
+                onClick={() => {
+                  setEditingChapterId(null);
+                  setChTitle("");
+                  setChContent("");
+                }}
               >
-                {extend.isPending ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                    جارٍ كتابة فصل جديد ورسم صورته…
-                  </>
-                ) : (
-                  <>
-                    <Feather className="h-4 w-4" aria-hidden="true" />
-                    أضف فصلًا جديدًا يكمل القصة
-                  </>
-                )}
+                فصل جديد بدلًا من التحرير
               </button>
-              <button
-                type="button"
-                onClick={download}
-                className="flex items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-4 py-3 text-sm font-semibold"
-              >
-                <Download className="h-4 w-4" aria-hidden="true" />
-                تنزيل الكتاب نصيًا
-              </button>
-            </div>
-            {actionError && (
-              <p role="alert" className="mt-3 text-center text-sm text-red-300">
-                {actionError}
-              </p>
             )}
-            <div className="mt-4 border-t border-[var(--border)] pt-4">
-              {confirmDelete ? (
-                <div className="flex flex-col items-center gap-3 text-center">
-                  <p className="text-sm">حذف «{book.title}» نهائيًا من مكتبتك؟</p>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => remove.mutate()}
-                      disabled={remove.isPending}
-                      className="rounded-lg bg-red-700 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-70"
-                    >
-                      {remove.isPending ? "جارٍ الحذف…" : "نعم، احذف الكتاب"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDelete(false)}
-                      className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-4 py-2.5 text-sm font-semibold"
-                    >
-                      إلغاء
-                    </button>
-                  </div>
-                </div>
-              ) : (
+          </div>
+        </div>
+      )}
+
+      <div className="panel mt-5 p-5 sm:p-6">
+        <h3 className="text-2xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+          🤖 اسأل ذكاء الموقع عن قصتك
+        </h3>
+        <p className="mt-1" style={{ color: "var(--dim)" }}>
+          يسمع فكرتك ومسودتك ويجاوبك: هل تحتاج تعديلًا؟ وين نقاط الضعف؟ ويقدر يحسّن صياغتك أو
+          يكمل من حيث وقفت.
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" className="btn-ghost px-4 py-2.5" disabled={ask.isPending} onClick={() => ask.mutate("evaluate")}>
+            قيّم قصتي: هل تحتاج تعديلًا؟
+          </button>
+          <button
+            type="button"
+            className="btn-ghost px-4 py-2.5"
+            disabled={ask.isPending || !chContent.trim()}
+            onClick={() => ask.mutate("polish")}
+          >
+            حسّن صياغة مسودتي
+          </button>
+          <button
+            type="button"
+            className="btn-ghost px-4 py-2.5"
+            disabled={ask.isPending || !chContent.trim()}
+            onClick={() => ask.mutate("continue")}
+          >
+            أكمل من حيث وقفت
+          </button>
+          <button type="button" className="btn-ghost px-4 py-2.5" disabled={ask.isPending} onClick={() => ask.mutate("titles")}>
+            اقترح عناوين
+          </button>
+        </div>
+        <form
+          className="mt-3 flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (question.trim()) ask.mutate("ask");
+          }}
+        >
+          <label htmlFor="assistantQuestion" className="sr-only">
+            سؤالك عن قصتك
+          </label>
+          <input
+            id="assistantQuestion"
+            {...FIELDS.askAssistant.question}
+            className="field flex-1"
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            placeholder="اسأل عن قصتك… مثال: هل نهاية فصلي مشوقة؟ وش أضعف شخصية عندي؟"
+          />
+          <button type="submit" className="btn-cine shrink-0 px-5 py-2.5" disabled={ask.isPending || !question.trim()}>
+            اسأل
+          </button>
+        </form>
+        {ask.isPending && (
+          <p className="ink-pulse mt-4" style={{ color: "var(--accent)" }}>
+            المساعد يقرأ قصتك ويفكر…
+          </p>
+        )}
+        {answer && !ask.isPending && (
+          <div
+            className="mt-4 rounded-2xl border p-4"
+            style={{ borderColor: "var(--border)", background: "var(--input-bg)" }}
+          >
+            <div
+              className="reader-text text-lg"
+              style={{ fontFamily: "var(--font-serif)" }}
+            >
+              {answer
+                .split(/\n\s*\n/)
+                .map((para) => para.trim())
+                .filter(Boolean)
+                .map((para, i) => (
+                  <p key={i} className={para.startsWith("«") ? "dialogue" : undefined}>
+                    {para}
+                  </p>
+                ))}
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {answerMode === "polish" && (
                 <button
                   type="button"
-                  onClick={() => setConfirmDelete(true)}
-                  className="mx-auto flex items-center gap-1.5 text-sm font-medium text-red-300"
+                  className="btn-cine px-5 py-2.5"
+                  onClick={() => {
+                    setChContent(answer);
+                    notify("استُبدلت مسودتك بالصياغة المحسّنة، راجعها قبل الحفظ");
+                  }}
                 >
-                  <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  حذف هذا الكتاب
+                  طبّق الصياغة المحسّنة على مسودتي
+                </button>
+              )}
+              {answerMode === "continue" && (
+                <button
+                  type="button"
+                  className="btn-cine px-5 py-2.5"
+                  onClick={() => {
+                    setChContent((prev) => `${prev.trim()}\n\n${answer}`);
+                    notify("أُضيفت التكملة إلى مسودتك، عدّلها على ذوقك");
+                  }}
+                >
+                  أضف التكملة إلى مسودتي
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn-ghost px-5 py-2.5"
+                onClick={() => void copyText(answer, notify, "نُسخ رد المساعد")}
+              >
+                انسخ الرد
+              </button>
+            </div>
+          </div>
+        )}
+        <span className="hidden">{user.displayName}</span>
+      </div>
+    </section>
+  );
+}
+
+/* ---------------- reader ---------------- */
+
+interface GenerationState {
+  bookId: number;
+  wordCount: number;
+  targetWords: number;
+  chapterCount: number;
+}
+
+function Reader({
+  token,
+  bookId,
+  user,
+  generation,
+  onGenerate,
+  onStop,
+  onBack,
+  onGoPlan,
+  onOpenWriting,
+  backLabel,
+  notify,
+}: {
+  token: string;
+  bookId: number;
+  user: User;
+  generation: GenerationState | null;
+  onGenerate: (book: Book, mode: "full" | "single") => void;
+  onStop: () => void;
+  onBack: () => void;
+  onGoPlan: () => void;
+  onOpenWriting: (bookId: number) => void;
+  backLabel: string;
+  notify: (msg: string) => void;
+}) {
+  const queryClient = useQueryClient();
+  const [chapterId, setChapterId] = useState<number | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [spokenIdx, setSpokenIdx] = useState<number | null>(null);
+  const [pdfProgress, setPdfProgress] = useState<string>("");
+
+  const bookQuery = useQuery({
+    queryKey: ["book", token, bookId],
+    queryFn: () => api.getBook({ token, bookId }),
+  });
+  const chapterQuery = useQuery({
+    queryKey: ["chapter", token, bookId, chapterId],
+    queryFn: () => api.getChapter({ token, bookId, chapterId: chapterId ?? 0 }),
+    enabled: chapterId !== null,
+  });
+
+  const invalidate = () => {
+    void queryClient.invalidateQueries({ queryKey: ["book", token, bookId] });
+    void queryClient.invalidateQueries({ queryKey: ["books", token] });
+    void queryClient.invalidateQueries({ queryKey: ["public", token] });
+    void queryClient.invalidateQueries({ queryKey: ["chapter", token, bookId] });
+  };
+
+  const publishMut = useMutation({
+    mutationFn: (published: boolean) => api.setPublished({ token, bookId, published }),
+    onSuccess: (data) => {
+      invalidate();
+      notify(
+        data.book.published
+          ? "نُشرت قصتك! صارت ظاهرة للجميع في «اكتشف القصص»"
+          : "أُلغي نشر القصة، ورجعت خاصة فيك",
+      );
+    },
+    onError: (e) => notify(e instanceof Error ? e.message : "تعذّر تحديث النشر"),
+  });
+
+  const boostMut = useMutation({
+    mutationFn: (days: 3 | 7 | 30) => api.boostBook({ token, bookId, days }),
+    onSuccess: (data) => {
+      invalidate();
+      notify(
+        `سُرّع نشر قصتك ⭐ بتتصدر القائمة، ورصيدك صار ${fmt(data.user.points)} نقطة`,
+      );
+    },
+    onError: (e) => notify(e instanceof Error ? e.message : "تعذّر تسريع النشر"),
+  });
+
+  const regen = useMutation({
+    mutationFn: (cid: number | null) => api.regenerateImage({ token, bookId, chapterId: cid }),
+    onSuccess: () => {
+      invalidate();
+      notify("رُسمت صورة جديدة");
+    },
+    onError: (e) => notify(e instanceof Error ? e.message : "تعذّر رسم الصورة"),
+  });
+
+  const remove = useMutation({
+    mutationFn: () => api.deleteBook({ token, bookId }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["books", token] });
+      notify("حُذف الكتاب من مكتبتك");
+      onBack();
+    },
+    onError: (e) => notify(e instanceof Error ? e.message : "تعذّر حذف الكتاب"),
+  });
+
+  const downloadPdf = async () => {
+    try {
+      setPdfProgress("نجهّز ملف PDF…");
+      const full = await api.getBookFull({ token, bookId });
+      const blob = await buildBookPdf(
+        full.book,
+        full.chapters,
+        user.plan !== "free",
+        (done, total) => setPdfProgress(`نجهّز PDF… صفحة ${fmt(done)} من حوالي ${fmt(total)}`),
+      );
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${full.book.title}.pdf`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      setPdfProgress("");
+      void queryClient.invalidateQueries({ queryKey: ["books", token] });
+      notify(
+        full.downloadLimit === null
+          ? "نُزّل ملف PDF (تحميلك لا محدود)"
+          : `نُزّل ملف PDF — تحميلاتك اليوم ${fmt(full.downloadsToday)} من ${fmt(full.downloadLimit)}`,
+      );
+    } catch (e) {
+      setPdfProgress("");
+      notify(e instanceof Error ? e.message : "تعذّر إنشاء ملف PDF");
+    }
+  };
+
+  if (bookQuery.isPending) {
+    return <p className="ink-pulse py-16 text-center text-xl">نفتح الكتاب…</p>;
+  }
+  if (bookQuery.error || !bookQuery.data) {
+    return (
+      <div className="panel p-6 text-center">
+        <p>تعذّر فتح الكتاب.</p>
+        <button type="button" className="btn-cine mt-4 px-6 py-2.5" onClick={onBack}>
+          رجوع للمكتبة
+        </button>
+      </div>
+    );
+  }
+
+  const { book, chapters } = bookQuery.data;
+  const premium = user.plan !== "free";
+  const generating = generation?.bookId === book.id;
+  const currentIdx = chapters.findIndex((c) => c.id === chapterId);
+  const chapter = chapterQuery.data?.chapter;
+
+  return (
+    <section className="fade-rise relative">
+      <button type="button" className="btn-ghost px-5 py-2" onClick={onBack}>
+        → {backLabel}
+      </button>
+
+      {chapterId === null ? (
+        <div className="mt-5 grid gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+          <div>
+            <FullPageImage
+              url={book.coverUrl}
+              alt={`غلاف كتاب ${book.title}`}
+              caption={book.title}
+              watermark={!premium}
+            />
+            {book.isMember && (
+              <button
+                type="button"
+                className="btn-ghost mt-3 w-full px-5 py-2.5"
+                disabled={regen.isPending}
+                onClick={() => regen.mutate(null)}
+              >
+                {regen.isPending ? "يُرسم الغلاف…" : "أعد رسم الغلاف"}
+              </button>
+            )}
+          </div>
+
+          <div className="panel relative overflow-hidden p-5 sm:p-7">
+            {!premium && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 left-1/2 text-5xl font-bold whitespace-nowrap"
+                style={{
+                  fontFamily: "var(--font-serif)",
+                  color: "color-mix(in srgb, var(--sea) 13%, transparent)",
+                  transform: "translate(-50%,-50%) rotate(-24deg)",
+                }}
+              >
+                موقع قصص
+              </span>
+            )}
+            <h2 className="relative text-4xl leading-snug font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+              {book.title}
+            </h2>
+            <p className="relative mt-2 text-sm" style={{ color: "var(--dim)" }}>
+              {tierLabel(book)} · الهدف {fmt(book.targetWords)} كلمة · {fmt(chapters.length)} من
+              حوالي {fmt(book.plannedChapters)} فصلًا
+              {book.genre ? ` · ${book.genre}` : ""}
+              {book.status === "complete" ? " · مكتمل" : " · قيد الكتابة"}
+            </p>
+            {!book.isOwner && book.authorName && (
+              <p className="relative mt-1 font-semibold" style={{ color: "var(--accent)" }}>
+                بقلم {book.authorName}
+              </p>
+            )}
+            {book.published && (
+              <p className="relative mt-1 text-sm" style={{ color: "var(--dim)" }}>
+                منشورة للجميع{book.boosted ? " · مروّجة ⭐" : ""} · 👁 {fmt(book.views)} مشاهدة ·
+                📖 {fmt(book.reads)} قراءة
+              </p>
+            )}
+
+            <div className="relative mt-5">
+              {book.isManual ? (
+                <p style={{ color: "var(--dim)" }}>
+                  ✍️ كتاب مكتوب يدويًا · {fmt(book.wordCount)} كلمة
+                  {book.isGroup ? ` · 👥 جماعي ${fmt(book.memberCount)} من ٨ أعضاء` : ""}
+                </p>
+              ) : (
+              <ProgressBar
+                value={generating ? generation.wordCount : book.wordCount}
+                max={book.targetWords}
+                label={generating ? "يُكتب الآن، فصلًا بعد فصل" : "تقدم الكتاب"}
+              />
+              )}
+              {book.isManual && book.isMember && (
+                <button
+                  type="button"
+                  className="btn-cine mt-4 w-full px-6 py-3.5 text-lg"
+                  onClick={() => onOpenWriting(book.id)}
+                >
+                  ✍️ افتح مساحة الكتابة وأدواتها ومساعد الذكاء
+                </button>
+              )}
+              {generating && (
+                <div className="mt-3 flex items-center gap-3">
+                  <span className="ink-pulse font-semibold" style={{ color: "var(--accent)" }}>
+                    نكتب الفصل {fmt((generation.chapterCount ?? chapters.length) + 1)} ونرسم صورته…
+                    الفصل الواحد يأخذ دقائق.
+                  </span>
+                  <button type="button" className="btn-ghost shrink-0 px-4 py-2" onClick={onStop}>
+                    إيقاف بعد هذا الفصل
+                  </button>
+                </div>
+              )}
+              {book.isMember && !book.isManual && !generating && book.status !== "complete" && (
+                <button
+                  type="button"
+                  className="btn-cine mt-4 w-full px-6 py-3.5 text-lg"
+                  onClick={() => onGenerate(book, book.buildMode === "full" ? "full" : "single")}
+                >
+                  {chapters.length === 0
+                    ? "اكتب الفصل الأول"
+                    : book.buildMode === "full"
+                      ? "أكمل بناء الكتاب كاملًا"
+                      : "اكتب الفصل التالي"}
                 </button>
               )}
             </div>
-          </section>
-        </>
+
+            {book.isOwner && (
+              <div
+                className="relative mt-6 rounded-2xl border p-4"
+                style={{ borderColor: "var(--border)", background: "var(--input-bg)" }}
+              >
+                <h3 className="text-xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+                  {book.published ? "قصتك منشورة للجميع" : "نشر القصة"}
+                </h3>
+                {user.plan === "free" ? (
+                  <>
+                    <p className="mt-1 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+                      باقتك المجانية تقرأ قصص الجميع، لكن النشر يبدأ من باقة النشر (١٥ قصة يوميًا
+                      وتحميل لا محدود)، وباقة النجوم نشرها لا محدود وتكسبك نقاطًا على المشاهدات
+                      والقراءات.
+                    </p>
+                    <button type="button" className="btn-cine mt-3 px-6 py-2.5" onClick={onGoPlan}>
+                      شوف الباقات
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <p className="mt-1 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+                      {book.published
+                        ? `ظاهرة في «اكتشف القصص» · 👁 ${fmt(book.views)} مشاهدة · 📖 ${fmt(book.reads)} قراءة${
+                            book.boosted && book.boostUntil
+                              ? ` · مروّجة ⭐ حتى ${new Date(book.boostUntil).toLocaleDateString("ar-EG")}`
+                              : ""
+                          }`
+                        : user.plan === "pro"
+                          ? "انشرها عشان يقرأها الجميع، وتكسب نقطة عن كل مشاهدة و٣ نقاط عن كل فصل يُقرأ."
+                          : `انشرها عشان يقرأها الجميع (منشوراتك ${fmt(user.publishedCount)} من ${fmt(user.publishLimit ?? 0)}).`}
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className={book.published ? "btn-ghost px-6 py-2.5" : "btn-cine px-6 py-2.5"}
+                        disabled={publishMut.isPending}
+                        onClick={() => publishMut.mutate(!book.published)}
+                      >
+                        {publishMut.isPending
+                          ? "لحظة…"
+                          : book.published
+                            ? "إلغاء النشر"
+                            : "انشر القصة للجميع"}
+                      </button>
+                    </div>
+                    {book.published && user.plan === "pro" && (
+                      <div className="mt-4">
+                        <p className="font-bold">
+                          سرّع نشر قصتك بنقاطك ⭐{" "}
+                          <span style={{ color: "var(--accent)" }}>
+                            (رصيدك {fmt(user.points)} نقطة)
+                          </span>
+                        </p>
+                        <p className="mt-1 text-sm" style={{ color: "var(--dim)" }}>
+                          التسريع يخلي قصتك تتصدر قائمة القصص المنشورة، فيشوفها ويقرأها ناس أكثر
+                          وتكسب نقاطًا أكثر.
+                        </p>
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {BOOST_OPTIONS.map((o) => (
+                            <button
+                              key={o.days}
+                              type="button"
+                              className="btn-cine px-4 py-2"
+                              disabled={boostMut.isPending || user.points < o.cost}
+                              aria-label={`تسريع النشر ${o.days} أيام مقابل ${o.cost} نقطة`}
+                              onClick={() => boostMut.mutate(o.days)}
+                            >
+                              {fmt(o.days)} أيام · {fmt(o.cost)} نقطة
+                            </button>
+                          ))}
+                        </div>
+                        {user.points < 30 && (
+                          <p className="mt-2 text-sm" style={{ color: "var(--dim)" }}>
+                            نقاطك لسه ما تكفي؛ كل مشاهدة لقصتك بنقطة وكل قراءة فصل ب٣ نقاط.
+                          </p>
+                        )}
+                      </div>
+                    )}
+                    {book.published && user.plan === "plus" && (
+                      <p className="mt-3 text-sm leading-relaxed" style={{ color: "var(--dim)" }}>
+                        في باقة النجوم تكسب نقاطًا على مشاهدات وقراءات قصتك، وتسرّع بها نشرها عشان
+                        تتصدر القائمة، ونشرك يصير لا محدود.{" "}
+                        <button type="button" className="font-bold underline" onClick={onGoPlan}>
+                          شوف الباقات
+                        </button>
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            <h3 className="relative mt-7 text-2xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+              الملخص
+            </h3>
+            <p
+              className="relative mt-2 text-lg leading-loose"
+              style={{ fontFamily: "var(--font-serif)" }}
+            >
+              {book.summary}
+            </p>
+
+            <h3 className="relative mt-7 text-2xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+              الشخصيات
+            </h3>
+            <ul className="relative mt-2 space-y-3">
+              {book.characters.map((c, i) => (
+                <li key={i}>
+                  <strong style={{ fontFamily: "var(--font-serif)", fontSize: "1.15rem" }}>
+                    {c.name}
+                  </strong>{" "}
+                  <span style={{ color: "var(--accent)" }}>— {c.role}</span>
+                  {c.description && (
+                    <p className="leading-relaxed" style={{ color: "var(--dim)" }}>
+                      {c.description}
+                    </p>
+                  )}
+                </li>
+              ))}
+            </ul>
+
+            <div className="relative mt-7 flex flex-wrap gap-3">
+              <button
+                type="button"
+                className="btn-cine px-6 py-3"
+                disabled={chapters.length === 0 || pdfProgress !== ""}
+                onClick={() => void downloadPdf()}
+              >
+                {pdfProgress || "نزّل PDF"}
+              </button>
+              {book.isOwner && confirmDelete ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn-ghost px-6 py-3"
+                    style={{ color: "#e0655a", borderColor: "#e0655a" }}
+                    disabled={remove.isPending}
+                    onClick={() => remove.mutate()}
+                  >
+                    متأكد، احذف الكتاب
+                  </button>
+                  <button type="button" className="btn-ghost px-6 py-3" onClick={() => setConfirmDelete(false)}>
+                    إلغاء
+                  </button>
+                </>
+              ) : book.isOwner ? (
+                <button type="button" className="btn-ghost px-6 py-3" onClick={() => setConfirmDelete(true)}>
+                  حذف الكتاب
+                </button>
+              ) : null}
+            </div>
+            {!premium && (
+              <p className="relative mt-3 text-sm" style={{ color: "var(--dim)" }}>
+                الباقة المجانية: تحميلك محدود (كتاب PDF واحد في اليوم، وإعادة تحميل نفس الكتاب اليوم
+                ما تنحسب) وتحمل علامة مائية وحقوق الموقع؛ الباقات الأعلى تحميلها لا محدود وبدون
+                علامة ولا حقوق. تحميلاتك اليوم: {fmt(user.downloadsToday)} من{" "}
+                {fmt(user.downloadLimit ?? 1)}.
+              </p>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="mx-auto mt-5 max-w-3xl">
+          {chapterQuery.isPending || !chapter ? (
+            <p className="ink-pulse py-16 text-center text-xl">نفتح الفصل…</p>
+          ) : (
+            <>
+              <p className="mb-3 text-center font-bold" style={{ color: "var(--accent)" }}>
+                الفصل {fmt(chapter.idx + 1)}
+              </p>
+              <FullPageImage
+                url={chapter.imageUrl}
+                alt={`صورة مكان الفصل ${chapter.idx + 1}: ${chapter.place}`}
+                caption={chapter.title}
+                watermark={!premium}
+              />
+              {book.isMember && (
+                <button
+                  type="button"
+                  className="btn-ghost mt-3 w-full px-5 py-2.5"
+                  disabled={regen.isPending}
+                  onClick={() => regen.mutate(chapter.id)}
+                >
+                  {regen.isPending ? "تُرسم الصورة…" : "أعد رسم صورة هذا الفصل"}
+                </button>
+              )}
+
+              <Storyteller
+                paragraphs={chapter.content
+                  .split(/\n\s*\n/)
+                  .map((para) => para.trim())
+                  .filter(Boolean)}
+                isPro={user.plan === "pro"}
+                onGoPlan={onGoPlan}
+                onParagraph={setSpokenIdx}
+                notify={notify}
+              />
+              <article
+                className="panel relative mt-6 overflow-hidden p-6 sm:p-10"
+                style={{ background: "var(--reader-bg)" }}
+              >
+                {!premium && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1/2 left-1/2 text-6xl font-bold whitespace-nowrap"
+                    style={{
+                      fontFamily: "var(--font-serif)",
+                      color: "color-mix(in srgb, var(--sea) 10%, transparent)",
+                      transform: "translate(-50%,-50%) rotate(-24deg)",
+                    }}
+                  >
+                    موقع قصص
+                  </span>
+                )}
+                <h2
+                  className="relative text-center text-4xl leading-snug font-bold"
+                  style={{ fontFamily: "var(--font-serif)" }}
+                >
+                  {chapter.title}
+                </h2>
+                <div className="reader-text relative mt-8 text-xl" style={{ fontFamily: "var(--font-serif)" }}>
+                  {chapter.content
+                    .split(/\n\s*\n/)
+                    .map((p) => p.trim())
+                    .filter(Boolean)
+                    .map((para, i) => (
+                      <p
+                        key={i}
+                        className={para.startsWith("«") ? "dialogue" : undefined}
+                        style={
+                          spokenIdx === i
+                            ? {
+                                background: "color-mix(in srgb, var(--accent) 22%, transparent)",
+                                borderRadius: 10,
+                                padding: "0.15rem 0.5rem",
+                              }
+                            : undefined
+                        }
+                      >
+                        {para}
+                      </p>
+                    ))}
+                </div>
+                {!premium && (
+                  <p className="relative mt-8 text-center text-sm" style={{ color: "var(--dim)" }}>
+                    © موقع قصص — جميع الحقوق محفوظة
+                  </p>
+                )}
+              </article>
+
+              <nav className="mt-6 flex items-center justify-between gap-3" aria-label="تنقل الفصول">
+                <button
+                  type="button"
+                  className="btn-ghost px-5 py-2.5"
+                  disabled={currentIdx <= 0}
+                  onClick={() => {
+                    const prev = chapters[currentIdx - 1];
+                    if (prev) setChapterId(prev.id);
+                  }}
+                >
+                  الفصل السابق
+                </button>
+                <button type="button" className="btn-ghost px-5 py-2.5" onClick={() => setChapterId(null)}>
+                  فهرس الكتاب
+                </button>
+                <button
+                  type="button"
+                  className="btn-cine px-5 py-2.5"
+                  disabled={currentIdx < 0 || currentIdx >= chapters.length - 1}
+                  onClick={() => {
+                    const next = chapters[currentIdx + 1];
+                    if (next) setChapterId(next.id);
+                  }}
+                >
+                  الفصل التالي
+                </button>
+              </nav>
+            </>
+          )}
+        </div>
       )}
-    </main>
+
+      {chapterId === null && book.isGroup && book.isMember && (
+        <GroupPanel token={token} book={book} notify={notify} onLeft={onBack} />
+      )}
+
+      {chapterId === null && chapters.length > 0 && (
+        <div className="panel mt-6 p-5 sm:p-7">
+          <h3 className="text-2xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+            الفصول
+          </h3>
+          <ol className="mt-4 space-y-2">
+            {chapters.map((ch: ChapterMeta) => (
+              <li key={ch.id}>
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-4 rounded-2xl border p-3 text-right"
+                  style={{ borderColor: "var(--border)", background: "var(--input-bg)" }}
+                  onClick={() => setChapterId(ch.id)}
+                  aria-label={`قراءة الفصل ${ch.idx + 1}: ${ch.title}`}
+                >
+                  <span
+                    className="relative h-16 w-12 shrink-0 overflow-hidden rounded-lg"
+                    style={{ background: "#06283d" }}
+                  >
+                    {ch.imageUrl ? (
+                      <img
+                        src={ch.imageUrl}
+                        alt=""
+                        className="absolute inset-0 h-full w-full object-contain"
+                      />
+                    ) : (
+                      <span className="absolute inset-0 flex items-center justify-center">
+                        <BookGlyph size={22} color="#0e4d73" />
+                      </span>
+                    )}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-lg font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+                      الفصل {fmt(ch.idx + 1)}: {ch.title}
+                    </span>
+                    <span className="block text-sm" style={{ color: "var(--dim)" }}>
+                      {ch.place ? `${ch.place} · ` : ""}
+                      {fmt(ch.wordCount)} كلمة
+                      {ch.authorName ? ` · بقلم ${ch.authorName}` : ""}
+                    </span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/* ---------------- app root ---------------- */
+
+export function App() {
+  const queryClient = useQueryClient();
+  const [theme, setTheme] = useState<"night" | "day">(() => {
+    const saved = localStorage.getItem("qss-theme");
+    if (saved === "night" || saved === "day") return saved;
+    const hour = new Date().getHours();
+    return hour >= 6 && hour < 18 ? "day" : "night";
+  });
+  const [quote] = useState(pickQuote);
+  const [token, setToken] = useState<string | null>(() => localStorage.getItem("qss-token"));
+  const [tab, setTab] = useState<"create" | "library" | "discover" | "writing" | "plan">("create");
+  const [writingBookId, setWritingBookId] = useState<number | null>(null);
+  const [openBookId, setOpenBookId] = useState<number | null>(null);
+  const [openFrom, setOpenFrom] = useState<"library" | "discover">("library");
+  const [notice, setNotice] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
+  const [pending, setPending] = useState<{ payload: CreatePayload; sets: NameSet[] } | null>(null);
+  const [generation, setGeneration] = useState<GenerationState | null>(null);
+  const stopRef = useRef(false);
+  const generatingRef = useRef(false);
+
+  useEffect(() => {
+    localStorage.setItem("qss-theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(""), 7000);
+    return () => clearTimeout(t);
+  }, [notice]);
+
+  const booksQuery = useQuery({
+    queryKey: ["books", token],
+    queryFn: () => api.listBooks({ token: token ?? "" }),
+    enabled: token !== null,
+  });
+
+  useEffect(() => {
+    if (booksQuery.error && token) {
+      localStorage.removeItem("qss-token");
+      setToken(null);
+    }
+  }, [booksQuery.error, token]);
+
+  const publicQuery = useQuery({
+    queryKey: ["public", token],
+    queryFn: () => api.listPublicBooks({ token: token ?? "" }),
+    enabled: token !== null,
+  });
+
+  const user = booksQuery.data?.user ?? null;
+  const books = useMemo(() => booksQuery.data?.books ?? [], [booksQuery.data]);
+  const publicBooks = useMemo(() => publicQuery.data?.books ?? [], [publicQuery.data]);
+
+  const runGeneration = async (bookId: number, mode: "full" | "single", targetWords: number) => {
+    if (!token || generatingRef.current) return;
+    generatingRef.current = true;
+    stopRef.current = false;
+    try {
+      let done = false;
+      while (!done) {
+        const result = await api.generateNextChapter({ token, bookId });
+        setGeneration({
+          bookId,
+          wordCount: result.book.wordCount,
+          targetWords: result.book.targetWords || targetWords,
+          chapterCount: result.book.chapterCount,
+        });
+        void queryClient.invalidateQueries({ queryKey: ["books", token] });
+        void queryClient.invalidateQueries({ queryKey: ["book", token, bookId] });
+        done = result.done || mode === "single" || stopRef.current;
+        if (result.done) setNotice(`اكتمل كتاب «${result.book.title}»`);
+        else if (mode === "single" && result.chapter)
+          setNotice(`كُتب الفصل ${fmt(result.chapter.idx + 1)}: ${result.chapter.title}`);
+        else if (stopRef.current) setNotice("توقفنا بعد هذا الفصل، وتقدر تكمل متى شئت");
+      }
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "تعذّرت كتابة الفصل، حاول مرة أخرى");
+    } finally {
+      generatingRef.current = false;
+      setGeneration(null);
+      void queryClient.invalidateQueries({ queryKey: ["books", token] });
+      void queryClient.invalidateQueries({ queryKey: ["book", token, bookId] });
+    }
+  };
+
+  const handleCreate = async (payload: CreatePayload) => {
+    if (!token) return;
+    setCreating(true);
+    setNotice("نخطط الكتاب ونرسم الغلاف… قد يأخذ هذا دقائق");
+    try {
+      const { book } = await api.createBook({ token, ...payload });
+      setPending(null);
+      void queryClient.invalidateQueries({ queryKey: ["books", token] });
+      setOpenBookId(book.id);
+      setNotice(
+        book.isGroup
+          ? `وُلد كتابك الجماعي «${book.title}» 👥 كود دعوة المجموعة: ${book.groupCode} — شاركه مع مجموعتك (٢ إلى ٨)، والكتابة تبدأ بعد انضمام عضو ثانٍ`
+          : `وُلد كتاب «${book.title}»، ونبدأ كتابة فصوله`,
+      );
+      if (!book.isGroup) {
+        void runGeneration(book.id, payload.buildMode === "full" ? "full" : "single", book.targetWords);
+      }
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "تعذّر إنشاء الكتاب");
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleNeedNames = async (payload: CreatePayload) => {
+    if (!token) return;
+    setSuggesting(true);
+    setNotice("نقترح أسماء مبنية على قصتك قبل ما نبدأ…");
+    try {
+      const { sets } = await api.suggestNames({
+        token,
+        idea: payload.idea,
+        genre: payload.genre,
+        audience: payload.audience,
+        setting: payload.setting,
+        characters: payload.characters,
+      });
+      setPending({ payload, sets });
+      setNotice("");
+    } catch (e) {
+      setNotice(e instanceof Error ? e.message : "تعذّر اقتراح الأسماء، حاول مرة أخرى");
+    } finally {
+      setSuggesting(false);
+    }
+  };
+
+  const approveNames = (approved: CharacterDraft[]) => {
+    if (!pending) return;
+    const characters = approved.map((c, i) => ({
+      name: c.name,
+      description: pending.payload.characters[i]?.description ?? "",
+    }));
+    void handleCreate({ ...pending.payload, characters });
+  };
+
+  const setPlan = useMutation({
+    mutationFn: (plan: Plan) => api.setPlan({ token: token ?? "", plan }),
+    onSuccess: (data) => {
+      void queryClient.invalidateQueries({ queryKey: ["books", token] });
+      void queryClient.invalidateQueries({ queryKey: ["public", token] });
+      setNotice(
+        data.user.plan === "pro"
+          ? "فُعّلت باقة النجوم ⭐: ٣٥ قصة يوميًا، نشر لا محدود، ونقاط على المشاهدات والقراءات تسرّع بها نشر قصصك"
+          : data.user.plan === "plus"
+            ? "فُعّلت باقة النشر: ١٥ قصة يوميًا، تحميل لا محدود، ونشر قصصك للجميع بدون علامة مائية"
+            : "رجعت للباقة المجانية: ٣ قصص يوميًا وتحميل محدود، وتقدر تقرأ قصص الجميع",
+      );
+    },
+    onError: (e) => setNotice(e instanceof Error ? e.message : "تعذّر تحديث الباقة"),
+  });
+
+  const joinGroup = useMutation({
+    mutationFn: (code: string) => api.joinGroup({ token: token ?? "", code }),
+    onSuccess: (data) => {
+      void queryClient.invalidateQueries({ queryKey: ["books", token] });
+      setOpenFrom("library");
+      setOpenBookId(data.book.id);
+      setNotice(
+        data.alreadyMember
+          ? `أنت أصلًا عضو في «${data.book.title}»`
+          : `انضممت إلى الكتاب الجماعي «${data.book.title}» 👥 اكتبوا فصولكم معًا`,
+      );
+    },
+    onError: (e) => setNotice(e instanceof Error ? e.message : "تعذّر الانضمام للمجموعة"),
+  });
+
+  const logout = async () => {
+    if (token) {
+      try {
+        await api.logout({ token });
+      } catch {
+        /* session already gone */
+      }
+    }
+    localStorage.removeItem("qss-token");
+    setToken(null);
+    setOpenBookId(null);
+    setTab("create");
+    queryClient.clear();
+  };
+
+  const themeToggle = (
+    <button
+      type="button"
+      className="btn-ghost px-4 py-2"
+      aria-label={theme === "night" ? "التبديل إلى الوضع الصباحي" : "التبديل إلى الوضع الليلي"}
+      onClick={() => setTheme(theme === "night" ? "day" : "night")}
+    >
+      {theme === "night" ? "☀ صباحي" : "☾ ليلي"}
+    </button>
+  );
+
+  return (
+    <div
+      dir="rtl"
+      lang="ar"
+      className={theme === "night" ? "theme-night" : "theme-day"}
+      style={{ minHeight: "100vh", background: "var(--bg)", color: "var(--text)" }}
+    >
+      <SafeAreaTopScrim backgroundColor="var(--bg)" />
+      <Scene theme={theme} />
+
+      {!token || !user ? (
+        <>
+          <div className="relative z-10 flex justify-start px-4 pt-4">{themeToggle}</div>
+          {token && booksQuery.isPending ? (
+            <p className="ink-pulse relative z-10 py-24 text-center text-xl">نفتح مكتبتك…</p>
+          ) : (
+            <AuthScreen
+              quote={quote}
+              onAuthed={(t) => {
+                localStorage.setItem("qss-token", t);
+                setToken(t);
+              }}
+            />
+          )}
+        </>
+      ) : (
+        <div className="relative z-10 mx-auto w-full max-w-6xl px-4 pb-20">
+          <header className="flex flex-wrap items-center gap-2 pt-4">
+            <nav className="flex flex-wrap gap-2" aria-label="أقسام الموقع">
+              <button
+                type="button"
+                className={tab === "create" && openBookId === null ? "btn-cine px-5 py-2" : "btn-ghost px-5 py-2"}
+                onClick={() => {
+                  setTab("create");
+                  setOpenBookId(null);
+                }}
+              >
+                اصنع قصة
+              </button>
+              <button
+                type="button"
+                className={
+                  tab === "library" || (openBookId !== null && openFrom === "library")
+                    ? "btn-cine px-5 py-2"
+                    : "btn-ghost px-5 py-2"
+                }
+                onClick={() => {
+                  setTab("library");
+                  setOpenBookId(null);
+                }}
+              >
+                مكتبتي
+              </button>
+              <button
+                type="button"
+                className={tab === "writing" && openBookId === null ? "btn-cine px-5 py-2" : "btn-ghost px-5 py-2"}
+                onClick={() => {
+                  setTab("writing");
+                  setOpenBookId(null);
+                }}
+              >
+                ✍️ اكتب بنفسك
+              </button>
+              <button
+                type="button"
+                className={
+                  tab === "discover" || (openBookId !== null && openFrom === "discover")
+                    ? "btn-cine px-5 py-2"
+                    : "btn-ghost px-5 py-2"
+                }
+                onClick={() => {
+                  setTab("discover");
+                  setOpenBookId(null);
+                }}
+              >
+                اكتشف القصص
+              </button>
+              <button
+                type="button"
+                className={tab === "plan" && openBookId === null ? "btn-cine px-5 py-2" : "btn-ghost px-5 py-2"}
+                onClick={() => {
+                  setTab("plan");
+                  setOpenBookId(null);
+                }}
+              >
+                الباقات{user.plan === "pro" ? " ⭐" : user.plan === "plus" ? " ✦" : ""}
+              </button>
+            </nav>
+            <div className="ms-auto flex items-center gap-2">
+              {user.plan === "pro" && (
+                <span
+                  className="rounded-full px-3 py-1.5 text-sm font-bold"
+                  style={{ background: "var(--accent)", color: "var(--on-accent)" }}
+                  aria-label={`رصيد نقاطك ${user.points}`}
+                >
+                  ⭐ {fmt(user.points)} نقطة
+                </span>
+              )}
+              {themeToggle}
+              <span className="hidden font-semibold sm:inline">
+                أهلًا {user.displayName}
+              </span>
+              <button type="button" className="btn-ghost px-4 py-2" onClick={() => void logout()}>
+                تسجيل الخروج
+              </button>
+            </div>
+          </header>
+
+          {notice && (
+            <p
+              role="status"
+              className="panel fade-rise mt-4 px-5 py-3 text-center font-semibold"
+              style={{ color: "var(--text)" }}
+            >
+              {notice}
+            </p>
+          )}
+
+          {openBookId !== null ? (
+            <main className="mt-6">
+              <Reader
+                token={token}
+                bookId={openBookId}
+                user={user}
+                generation={generation}
+                onGenerate={(book, mode) => void runGeneration(book.id, mode, book.targetWords)}
+                onStop={() => {
+                  stopRef.current = true;
+                  setNotice("سنوقف بعد اكتمال الفصل الحالي وحفظه");
+                }}
+                onBack={() => {
+                  setOpenBookId(null);
+                  setTab(openFrom);
+                }}
+                onGoPlan={() => {
+                  setOpenBookId(null);
+                  setTab("plan");
+                }}
+                onOpenWriting={(id) => {
+                  setWritingBookId(id);
+                  setOpenBookId(null);
+                  setTab("writing");
+                }}
+                backLabel={openFrom === "discover" ? "اكتشف القصص" : "مكتبتي"}
+                notify={setNotice}
+              />
+            </main>
+          ) : (
+            <main className="mt-2">
+              <QuoteBanner quote={quote} />
+              <div className="mt-8">
+                {tab === "create" && (
+                  <CreateStudio
+                    token={token}
+                    user={user}
+                    busy={creating || suggesting}
+                    onCreate={(p) => void handleCreate(p)}
+                    onNeedNames={(p) => void handleNeedNames(p)}
+                  />
+                )}
+                {tab === "library" && (
+                  <Library
+                    books={books}
+                    generatingBookId={generation?.bookId ?? null}
+                    onOpen={(id) => {
+                      setOpenFrom("library");
+                      setOpenBookId(id);
+                    }}
+                    onContinue={(book) =>
+                      void runGeneration(
+                        book.id,
+                        book.buildMode === "full" ? "full" : "single",
+                        book.targetWords,
+                      )
+                    }
+                    onCreateTab={() => setTab("create")}
+                    onJoinGroup={(code) => joinGroup.mutate(code)}
+                    joining={joinGroup.isPending}
+                  />
+                )}
+                {tab === "writing" && (
+                  <WritingStudio
+                    token={token}
+                    user={user}
+                    books={books}
+                    initialBookId={writingBookId}
+                    notify={setNotice}
+                    onOpenBook={(id) => {
+                      setOpenFrom("library");
+                      setOpenBookId(id);
+                    }}
+                  />
+                )}
+                {tab === "discover" &&
+                  (publicQuery.isPending ? (
+                    <p className="ink-pulse py-16 text-center text-xl">نبحر بين القصص المنشورة…</p>
+                  ) : (
+                    <Discover
+                      books={publicBooks}
+                      onOpen={(id) => {
+                        setOpenFrom("discover");
+                        setOpenBookId(id);
+                      }}
+                      onCreateTab={() => setTab("create")}
+                    />
+                  ))}
+                {tab === "plan" && (
+                  <PlanTab
+                    user={user}
+                    busy={setPlan.isPending}
+                    onSetPlan={(p) => setPlan.mutate(p)}
+                    notify={setNotice}
+                  />
+                )}
+              </div>
+            </main>
+          )}
+        </div>
+      )}
+
+      {pending && (
+        <NameSuggestions
+          sets={pending.sets}
+          busy={creating}
+          onApprove={approveNames}
+          onClose={() => setPending(null)}
+        />
+      )}
+    </div>
   );
 }
