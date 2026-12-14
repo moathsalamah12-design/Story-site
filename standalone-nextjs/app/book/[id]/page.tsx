@@ -8,6 +8,7 @@ import { supabaseBrowser } from "@/lib/supabase";
 type Book = {
   id: string; title: string; summary: string; genre: string; language: string; status: string;
   characters: { name: string; role: string; description: string }[];
+  min_words?: number; max_words?: number;
 };
 type Chapter = { idx: number; title: string; content: string };
 
@@ -26,7 +27,7 @@ export default function BookPage() {
   const load = useCallback(async () => {
     const sb = supabaseBrowser();
     const [{ data: b }, { data: c }] = await Promise.all([
-      sb.from("books").select("id,title,summary,genre,language,status,characters").eq("id", id).maybeSingle(),
+      sb.from("books").select("id,title,summary,genre,language,status,characters,min_words,max_words").eq("id", id).maybeSingle(),
       sb.from("chapters").select("idx,title,content").eq("book_id", id).order("idx"),
     ]);
     if (!b) setNotFound(true);
@@ -91,6 +92,8 @@ export default function BookPage() {
   const done = chapters.filter((c) => c.content.trim()).length;
   const total = chapters.length || 1;
   const en = book.language === "en";
+  const words = chapters.reduce(
+    (sum, c) => sum + c.content.trim().split(/\s+/).filter(Boolean).length, 0);
 
   return (
     <article dir={en ? "ltr" : "rtl"}>
@@ -112,7 +115,7 @@ export default function BookPage() {
           <div dir="rtl">
             <div className="progress"><div style={{ width: `${(done / total) * 100}%` }} /></div>
             <p className="muted">
-              {writing ? `✍️ جاري كتابة الفصل ${done + 1} من ${total}... (كل فصل ياخذ تقريبًا نص دقيقة)` : `اكتمل ${done} من ${total} فصول`}
+              {writing ? `✍️ جاري كتابة الفصل ${done + 1} من ${total}... (الفصل الطويل قد ياخذ دقائق، خلّ الصفحة مفتوحة)` : `اكتمل ${done} من ${total} فصول`} · {words.toLocaleString("ar-EG")} كلمة{book.min_words ? ` من هدف ${book.min_words.toLocaleString("ar-EG")} – ${(book.max_words ?? 0).toLocaleString("ar-EG")}` : ""}
             </p>
           </div>
         )}

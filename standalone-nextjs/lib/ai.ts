@@ -16,7 +16,8 @@ export async function generate(prompt: string, opts: { json?: boolean } = {}): P
         contents: [{ role: "user", parts: [{ text: prompt }] }],
         generationConfig: {
           temperature: 0.9,
-          maxOutputTokens: 8192,
+          maxOutputTokens: 32000,
+          thinkingConfig: { thinkingBudget: 0 },
           ...(opts.json ? { responseMimeType: "application/json" } : {}),
         },
       }),
@@ -31,6 +32,9 @@ export async function generate(prompt: string, opts: { json?: boolean } = {}): P
   }
 
   const data = await res.json();
+  if (data?.candidates?.[0]?.finishReason === "MAX_TOKENS") {
+    throw new Error("انقطع النص قبل اكتماله، جرّب مرة ثانية");
+  }
   const text: string =
     data?.candidates?.[0]?.content?.parts?.map((p: { text?: string }) => p.text ?? "").join("") ?? "";
   if (!text.trim()) throw new Error("الذكاء الاصطناعي رجّع ردًا فارغًا، جرّب مرة ثانية");

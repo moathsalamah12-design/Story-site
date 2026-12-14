@@ -1,7 +1,7 @@
 import { generate, parseJson } from "@/lib/ai";
 import { errorResponse, HttpError, PLAN_LIMITS, requireUser, riyadhDayStart } from "@/lib/server";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 type Plan = {
   title: string;

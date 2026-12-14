@@ -43,6 +43,12 @@ create table if not exists public.books (
   status text not null default 'writing' check (status in ('writing', 'done')),
   created_at timestamptz not null default now()
 );
+-- ترحيل قواعد البيانات القديمة: إضافة أعمدة الطول وتوسيع حد الفصول
+alter table public.books add column if not exists length text not null default 'short';
+alter table public.books add column if not exists min_words int not null default 15000;
+alter table public.books add column if not exists max_words int not null default 35000;
+alter table public.books drop constraint if exists books_chapter_count_check;
+alter table public.books add constraint books_chapter_count_check check (chapter_count between 1 and 60);
 create index if not exists books_user_created on public.books (user_id, created_at desc);
 
 -- ===== الفصول =====

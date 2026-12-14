@@ -1,7 +1,7 @@
 import { generate } from "@/lib/ai";
 import { errorResponse, HttpError, requireUser } from "@/lib/server";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 type Chapter = { idx: number; title: string; outline: string; content: string };
 
@@ -65,8 +65,26 @@ ${isLast ? "هذا الفصل الأخير: اختم القصة بنهاية م�
       .eq("idx", next.idx);
     if (error) throw new Error("تعذّر حفظ الفصل");
 
+    // عدّ الكلمات الفعلي، وإضافة فصل تكميلي إذا انتهى الكتاب دون الحد الأدنى
+    const countWords = (t: string) => t.trim().split(/\s+/).filter(Boolean).length;
+    const totalWords =
+      list.reduce((sum, c) => sum + (c.idx === next.idx ? 0 : countWords(c.content)), 0) +
+      countWords(content);
+    const minWords = book.min_words ?? 15000;
+    if (isLast && totalWords < minWords) {
+      await db.from("chapters").insert({
+        book_id: id,
+        idx: list.length + 1,
+        title: en ? "An Additional Chapter" : "فصل إضافي",
+        outline: en
+          ? "Expand the story with new events and deeper detail so the book reaches its promised length, then close with a satisfying ending."
+          : "وسّع القصة بأحداث جديدة وتفاصيل أعمق حتى يصل الكتاب إلى طوله الموعود، ثم اختم بنهاية مُرضية.",
+      });
+      await db.from("books").update({ chapter_count: list.length + 1 }).eq("id", id);
+      return Response.json({ done: false, idx: next.idx, words: totalWords });
+    }
     if (isLast) await db.from("books").update({ status: "done" }).eq("id", id);
-    return Response.json({ done: isLast, idx: next.idx });
+    return Response.json({ done: isLast, idx: next.idx, words: totalWords });
   } catch (e) {
     return errorResponse(e);
   }
