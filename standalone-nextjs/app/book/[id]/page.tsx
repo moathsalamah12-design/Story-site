@@ -64,8 +64,15 @@ export default function BookPage() {
     });
   }, [session, router, load, writeAll]);
 
-  function download() {
+  async function download() {
     if (!book) return;
+    setError("");
+    try {
+      await apiPost("/api/usage/download");
+    } catch (e) {
+      setError((e as Error).message);
+      return;
+    }
     const text = [
       book.title, "", book.summary, "",
       ...chapters.filter((c) => c.content).flatMap((c) => [`الفصل ${c.idx}: ${c.title}`, "", c.content, "", ""]),

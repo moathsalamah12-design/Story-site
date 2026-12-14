@@ -122,3 +122,15 @@ select.field option { color: #000; }
 .list { display: grid; gap: 12px; }
 
 .footer { text-align: center; padding: 18px; color: var(--muted); border-top: 1px solid var(--border); }
+
+/* الباقات والدفع */
+.plans { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-bottom: 16px; }
+@media (max-width: 760px) { .plans { grid-template-columns: 1fr; } }
+.plan { display: flex; flex-direction: column; gap: 6px; margin: 0; }
+.plan ul { padding-inline-start: 20px; margin: 6px 0 14px; flex: 1; line-height: 1.9; }
+.plan.featured { border-color: var(--accent); box-shadow: 0 0 22px rgba(245, 201, 106, 0.25); }
+.price { font-size: 1.6rem; font-weight: 700; color: var(--accent); margin: 0; }
+.price .muted { font-size: 1rem; font-weight: 400; }
+.table { width: 100%; border-collapse: collapse; }
+.table th, .table td { padding: 8px; border-bottom: 1px solid var(--border); text-align: start; }
+.mysr-form { margin: 16px auto; max-width: 420px; }

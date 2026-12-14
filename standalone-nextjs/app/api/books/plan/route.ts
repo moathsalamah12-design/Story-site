@@ -1,5 +1,6 @@
 import { generate, parseJson } from "@/lib/ai";
-import { errorResponse, HttpError, PLAN_LIMITS, requireUser, riyadhDayStart } from "@/lib/server";
+import { getEffectivePlan } from "@/lib/billing";
+import { errorResponse, HttpError, requireUser, riyadhDayStart } from "@/lib/server";
 
 export const maxDuration = 300;
 
@@ -36,15 +37,15 @@ export async function POST(req: Request) {
     if (idea.length < 10) throw new HttpError(400, "اكتب فكرة القصة بشكل أوضح (10 أحرف على الأقل)");
 
     // الحد اليومي حسب الباقة
-    const { data: profile } = await db.from("profiles").select("plan").eq("id", user.id).single();
-    const limit = PLAN_LIMITS[profile?.plan ?? "free"] ?? 3;
+    const { plan: userPlan } = await getEffectivePlan(db, user.id);
+    const limit = userPlan.booksPerDay;
     const { count } = await db
       .from("books")
       .select("id", { count: "exact", head: true })
       .eq("user_id", user.id)
       .gte("created_at", riyadhDayStart().toISOString());
     if ((count ?? 0) >= limit) {
-      throw new HttpError(429, `وصلت للحد اليومي (${limit} قصص). يتجدد الحد بعد منتصف الليل بتوقيت الرياض.`);
+      throw new HttpError(429, `وصلت للحد اليومي (${limit} قصص). يتجدد الحد بعد منتصف الليل بتوقيت الرياض، أو رقّ باقتك من صفحة الباقات.`);
     }
 
     const langName = language === "en" ? "English" : "العربية الفصحى";

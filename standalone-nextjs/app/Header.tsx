@@ -37,10 +37,12 @@ export default function Header() {
           <>
             <Link href="/new" className="btn">✦ قصة جديدة</Link>
             <Link href="/library" className="btn ghost">مكتبتي</Link>
+            <Link href="/billing" className="btn ghost">اشتراكي</Link>
             <button className="btn ghost" onClick={logout}>خروج</button>
           </>
         ) : session === null ? (
           <>
+            <Link href="/pricing" className="btn ghost">الباقات</Link>
             <Link href="/login" className="btn ghost">دخول</Link>
             <Link href="/signup" className="btn">✦ حساب جديد</Link>
           </>
