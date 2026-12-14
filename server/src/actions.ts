@@ -302,11 +302,67 @@ function randomDigits(count: number): string {
 
 type EmailCodePurpose = "register" | "link" | "reset";
 
-const EMAIL_CODE_SUBJECT: Record<EmailCodePurpose, string> = {
-  register: "رمز التحقق لإنشاء حسابك في موقع قصص",
-  link: "رمز التحقق لربط إيميلك في موقع قصص",
-  reset: "رمز استعادة كلمة المرور في موقع قصص",
+// Each emailed code states its reason up front — subject, heading and body
+// all say whether it is for creating an account, linking an email, or
+// resetting the password — so the recipient knows why the message arrived.
+const EMAIL_CODE_COPY: Record<
+  EmailCodePurpose,
+  { subject: string; heading: string; reason: string; codeLabel: string }
+> = {
+  register: {
+    subject: "رمز التحقق لإنشاء حسابك في موقع قصص",
+    heading: "إنشاء حساب جديد 🌊",
+    reason:
+      "وصلتك هذه الرسالة لأنك طلبت إنشاء حساب جديد في موقع قصص. أدخل رمز التحقق التالي في الموقع لإتمام إنشاء حسابك:",
+    codeLabel: "رمز التحقق لإنشاء الحساب",
+  },
+  link: {
+    subject: "رمز التحقق لربط إيميلك في موقع قصص",
+    heading: "ربط الإيميل بحسابك 🌊",
+    reason:
+      "وصلتك هذه الرسالة لأنك طلبت ربط هذا الإيميل بحسابك في موقع قصص. أدخل رمز التحقق التالي في الموقع لإتمام الربط:",
+    codeLabel: "رمز التحقق لربط الإيميل",
+  },
+  reset: {
+    subject: "رمز إعادة تعيين كلمة المرور في موقع قصص",
+    heading: "إعادة تعيين كلمة المرور 🔑",
+    reason:
+      "وصلتك هذه الرسالة لأنك طلبت إعادة تعيين كلمة مرور حسابك في موقع قصص بعد نسيانها. أدخل الرمز التالي في الموقع واختر كلمة مرور جديدة:",
+    codeLabel: "رمز إعادة تعيين كلمة المرور",
+  },
 };
+
+// The email mirrors the site's night theme: deep sea blue, stars, a black
+// star-dusted code box and the gold accent. Inline styles only, RTL, so it
+// renders the same in Gmail and other mail clients.
+function emailCodeHtml(purpose: EmailCodePurpose, code: string): string {
+  const copy = EMAIL_CODE_COPY[purpose];
+  const stars =
+    '<span style="color:#ffffff;font-size:13px;letter-spacing:14px;">✦&nbsp;&nbsp;·&nbsp;&nbsp;✧&nbsp;&nbsp;·&nbsp;&nbsp;✦&nbsp;&nbsp;·&nbsp;&nbsp;✧&nbsp;&nbsp;·&nbsp;&nbsp;✦</span>';
+  return [
+    '<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8">',
+    `<title>${copy.subject}</title></head>`,
+    '<body style="margin:0;padding:0;background-color:#03141f;">',
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:linear-gradient(180deg,#03141f 0%,#06283d 55%,#0a3a56 100%);background-color:#06283d;padding:36px 14px;">',
+    '<tr><td align="center">',
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background-color:rgba(8,38,56,0.92);border:1px solid rgba(140,200,235,0.35);border-radius:22px;">',
+    `<tr><td align="center" style="padding:26px 28px 0 28px;">${stars}</td></tr>`,
+    '<tr><td align="center" style="padding:10px 28px 0 28px;font-family:Georgia,\'Traditional Arabic\',serif;font-size:34px;font-weight:bold;color:#eaf6ff;">موقع قصص</td></tr>',
+    '<tr><td align="center" style="padding:6px 28px 0 28px;font-family:Tahoma,Arial,sans-serif;font-size:14px;color:#a8c8dc;">اطرح فكرتك، ودع البحر يحوّلها إلى كتاب كامل</td></tr>',
+    `<tr><td align="center" style="padding:22px 28px 0 28px;font-family:Georgia,'Traditional Arabic',serif;font-size:23px;font-weight:bold;color:#e8c476;">${copy.heading}</td></tr>`,
+    `<tr><td align="center" style="padding:12px 32px 0 32px;font-family:Tahoma,Arial,sans-serif;font-size:16px;line-height:1.9;color:#eaf6ff;">${copy.reason}</td></tr>`,
+    `<tr><td align="center" style="padding:18px 28px 0 28px;font-family:Tahoma,Arial,sans-serif;font-size:13px;color:#a8c8dc;">${copy.codeLabel}</td></tr>`,
+    '<tr><td align="center" style="padding:8px 28px 0 28px;">',
+    '<table role="presentation" cellpadding="0" cellspacing="0"><tr>',
+    '<td align="center" style="background-color:#05070a;border:1px solid rgba(255,255,255,0.35);border-radius:999px;padding:16px 40px;">',
+    `<span dir="ltr" style="font-family:'Courier New',monospace;font-size:34px;font-weight:bold;letter-spacing:10px;color:#ffffff;">${code}</span>`,
+    "</td></tr></table></td></tr>",
+    `<tr><td align="center" style="padding:14px 28px 0 28px;">${stars}</td></tr>`,
+    '<tr><td align="center" style="padding:16px 32px 0 32px;font-family:Tahoma,Arial,sans-serif;font-size:14px;line-height:1.9;color:#a8c8dc;">الرمز صالح لمدة ١٥ دقيقة فقط، ويُستخدم مرة واحدة.<br>لا تشارك الرمز مع أي شخص — فريق موقع قصص لن يطلبه منك أبدًا.<br>إذا لم تطلب هذه الرسالة، تجاهلها ولن يتغيّر شيء في حسابك.</td></tr>',
+    '<tr><td align="center" style="padding:22px 28px 26px 28px;font-family:Tahoma,Arial,sans-serif;font-size:13px;color:#7fa8c4;border-top:1px solid rgba(140,200,235,0.2);">تطوير: معاذ سلامه</td></tr>',
+    "</table></td></tr></table></body></html>",
+  ].join("\n");
+}
 
 // The site has no mail server of its own: the code is delivered by the site
 // owner's agent through the owner's connected Gmail. Returns false when the
@@ -319,23 +375,34 @@ async function deliverEmailCode(
 ): Promise<boolean> {
   // Reserved, undeliverable domains: never start a delivery task for them.
   if (/@(example\.(com|org|net)|[^@]+\.(invalid|test|example))$/i.test(email)) return false;
-  const subject = EMAIL_CODE_SUBJECT[purpose];
+  const copy = EMAIL_CODE_COPY[purpose];
   const body = [
     "أهلًا بك في موقع قصص 🌊",
     "",
-    `رمز التحقق الخاص بك هو: ${code}`,
+    copy.heading,
     "",
-    "الرمز صالح لمدة ١٥ دقيقة. إذا لم تطلب هذا الرمز، تجاهل هذا الإيميل.",
+    copy.reason,
+    "",
+    `${copy.codeLabel}: ${code}`,
+    "",
+    "الرمز صالح لمدة ١٥ دقيقة فقط، ويُستخدم مرة واحدة. لا تشارك الرمز مع أي شخص.",
+    "إذا لم تطلب هذه الرسالة، تجاهلها ولن يتغيّر شيء في حسابك.",
+    "",
+    "تطوير: معاذ سلامه",
   ].join("\n");
+  const html = emailCodeHtml(purpose, code);
   try {
     const result = await ctx.agent.spawnTask(
       [
         "مهمة إرسال إيميل تلقائي من موقع قصص (طلبها المستخدم داخل الموقع).",
         `أرسل إيميلًا واحدًا فقط عبر Gmail المربوط إلى: ${email}`,
-        `العنوان حرفيًا: ${subject}`,
-        "النص حرفيًا:",
+        `العنوان حرفيًا: ${copy.subject}`,
+        "أرسله كرسالة HTML مصممة: استخدم أمر Gmail ‏+send مع خيار --html (راجع +send --help أولًا لمعرفة صيغته الدقيقة)، وضع كود HTML التالي حرفيًا كجسم HTML للرسالة، والنص العادي التالي حرفيًا كجسم نصي بديل إن قبل الأمر الجسمين معًا. إذا تعذّر إرسال HTML لأي سبب، أرسل النص العادي وحده حرفيًا.",
+        "كود HTML حرفيًا:",
+        html,
+        "النص العادي حرفيًا:",
         body,
-        "لا ترسل أي شيء آخر، ولا ترد على أي شخص، ولا تضف أي نص من عندك.",
+        "لا ترسل أي شيء آخر، ولا ترد على أي شخص، ولا تعدّل العنوان أو النص أو التصميم، ولا تضف أي نص من عندك.",
         "إذا لم يكن Gmail مربوطًا أو تعذّر الإرسال، أبلغ أن الإرسال تعذّر واذكر السبب باختصار.",
       ].join("\n"),
       { dedupeKey: `email-code-${purpose}-${email}-${await sha256Hex(code)}` },

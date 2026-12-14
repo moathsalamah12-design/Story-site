@@ -460,7 +460,10 @@ function AuthScreen({
     mutationFn: () => api.requestPasswordReset({ identifier: username.trim() }),
     onSuccess: () => {
       setResetSent(true);
-      setInfo("إذا كان حسابك مربوطًا بإيميل موثّق، بيوصلك رمز استعادة خلال دقائق. شيّك على البريد الوارد والمزعج");
+      setResendIn(60);
+      setInfo(
+        "إذا كان حسابك مربوطًا بإيميل موثّق، فستصلك رسالة فيها رمز إعادة تعيين كلمة المرور خلال دقائق — شيّك على البريد الوارد والمزعج. وإذا ما ربطت إيميلًا موثّقًا بحسابك فلن تصل رسالة؛ استخدم «برمز الاستعادة» بدلًا من ذلك",
+      );
     },
     onError: fail,
   });
@@ -631,6 +634,12 @@ function AuthScreen({
                 برمز الاستعادة
               </button>
             </div>
+            {recoverBy === "email" && (
+              <p className="mt-3 leading-relaxed" style={{ color: "var(--dim)" }}>
+                اكتب اسم المستخدم أو الإيميل المربوط بحسابك، واضغط زر «أرسل رسالة إلى إيميلي» —
+                بيوصلك إيميل بتصميم الموقع فيه رمز إعادة تعيين كلمة المرور، صالح ١٥ دقيقة.
+              </p>
+            )}
             {recoverBy === "code" && (
               <p className="mt-3 leading-relaxed" style={{ color: "var(--dim)" }}>
                 رمز الاستعادة هو الرمز اللي حفظته من حسابك، أو اللي أعطاك إياه مالك الموقع. يُستخدم
@@ -684,6 +693,27 @@ function AuthScreen({
                 dir="ltr"
                 style={{ textAlign: "left" }}
               />
+              {mode === "recover" && recoverBy === "email" && (
+                <button
+                  type="button"
+                  className="btn-cine mt-3 w-full px-6 py-3 text-base"
+                  disabled={busy || (resetSent && resendIn > 0)}
+                  onClick={() => {
+                    setError("");
+                    setInfo("");
+                    if (!username.trim()) return setError("اكتب اسم المستخدم أو الإيميل");
+                    requestReset.mutate();
+                  }}
+                >
+                  {requestReset.isPending
+                    ? "جارٍ إرسال الرسالة…"
+                    : !resetSent
+                      ? "📩 أرسل رسالة إلى إيميلي"
+                      : resendIn > 0
+                        ? `إعادة إرسال الرسالة بعد ${fmt(resendIn)} ثانية`
+                        : "📩 إعادة إرسال الرسالة إلى إيميلي"}
+                </button>
+              )}
             </div>
           )}
 
@@ -827,19 +857,19 @@ function AuthScreen({
             </p>
           )}
 
-          <button type="submit" className="btn-cine w-full px-6 py-3.5 text-lg" disabled={busy}>
-            {busy
-              ? "لحظة…"
-              : mode === "register"
-                ? "أرسل رمز التحقق إلى إيميلي"
-                : mode === "verify"
-                  ? "تحقق وأنشئ حسابي"
-                  : mode === "recover"
-                    ? recoverBy === "email" && !resetSent
-                      ? "أرسل رمز الاستعادة إلى إيميلي"
-                      : "غيّر كلمة المرور وادخل"
-                    : "ادخل إلى مكتبتك"}
-          </button>
+          {!(mode === "recover" && recoverBy === "email" && !resetSent) && (
+            <button type="submit" className="btn-cine w-full px-6 py-3.5 text-lg" disabled={busy}>
+              {busy
+                ? "لحظة…"
+                : mode === "register"
+                  ? "أرسل رمز التحقق إلى إيميلي"
+                  : mode === "verify"
+                    ? "تحقق وأنشئ حسابي"
+                    : mode === "recover"
+                      ? "غيّر كلمة المرور وادخل"
+                      : "ادخل إلى مكتبتك"}
+            </button>
+          )}
 
           {mode === "login" && (
             <p className="text-center">

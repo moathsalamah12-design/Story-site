@@ -116,6 +116,14 @@ const DICT: Record<string, string> = {
   "تأكيد كلمة المرور الجديدة": "Confirm the new password",
   "اكتبها مرة ثانية": "Type it again",
   "أرسل رمز الاستعادة إلى إيميلي": "Send the recovery code to my email",
+  "📩 أرسل رسالة إلى إيميلي": "📩 Send an email to my inbox",
+  "📩 إعادة إرسال الرسالة إلى إيميلي": "📩 Resend the email to my inbox",
+  "جارٍ إرسال الرسالة…": "Sending the email…",
+  "إعادة إرسال الرسالة بعد": "Resend the email in",
+  "اكتب اسم المستخدم أو الإيميل المربوط بحسابك، واضغط زر «أرسل رسالة إلى إيميلي» — بيوصلك إيميل بتصميم الموقع فيه رمز إعادة تعيين كلمة المرور، صالح ١٥ دقيقة.":
+    "Write your username or the email linked to your account, then press “Send an email to my inbox” — you will receive a site-styled email with a password-reset code, valid for 15 minutes.",
+  "إذا كان حسابك مربوطًا بإيميل موثّق، فستصلك رسالة فيها رمز إعادة تعيين كلمة المرور خلال دقائق — شيّك على البريد الوارد والمزعج. وإذا ما ربطت إيميلًا موثّقًا بحسابك فلن تصل رسالة؛ استخدم «برمز الاستعادة» بدلًا من ذلك":
+    "If your account has a verified email linked, you will receive an email with a password-reset code within a few minutes — check your inbox and spam folder. If no verified email is linked to your account, no message will arrive; use “By recovery code” instead",
   "غيّر كلمة المرور وادخل": "Change my password and enter",
   "رجوع لتسجيل الدخول": "Back to log in",
   "إذا كان حسابك مربوطًا بإيميل موثّق، بيوصلك رمز استعادة خلال دقائق. شيّك على البريد الوارد والمزعج":
