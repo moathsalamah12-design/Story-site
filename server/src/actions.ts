@@ -1,6 +1,6 @@
 // موقع قصص — accounts, AI book generation (chapter by chapter), images, plans.
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, gt, lt, ne } from "drizzle-orm";
 import * as schema from "./schema";
 
 const TIERS = {
@@ -44,6 +44,16 @@ const PLANS: Record<
 };
 
 const BOOST_COSTS: Record<number, number> = { 3: 30, 7: 60, 30: 200 };
+type Lang = "ar" | "en";
+const langField = z.enum(["ar", "en"]).default("ar");
+// Internal prompts stay Arabic; this line switches every output field's
+// language so an English book is fully English (title, prose, dialogue).
+function langInstruction(lang: Lang): string {
+  return lang === "en"
+    ? "IMPORTANT: Write every output field in natural, literary English — title, summary, character roles and descriptions, chapter titles, synopses, place names, and all prose — even if the user's idea is written in Arabic. Keep any character names the user gave exactly as written. Dialogue goes in double quotation marks on its own lines, with correct English punctuation."
+    : "";
+}
+
 const VIEW_POINTS = 1;
 const READ_POINTS = 3;
 
@@ -63,6 +73,8 @@ const userOut = z.object({
   totalReads: z.number(),
   inviteCode: z.string(),
   invitedCount: z.number(),
+  email: z.string().nullable(),
+  emailVerified: z.boolean(),
 });
 
 const bookOut = z.object({
@@ -78,6 +90,7 @@ const bookOut = z.object({
   minWords: z.number(),
   maxWords: z.number(),
   buildMode: z.enum(["full", "chapters"]),
+  language: z.enum(["ar", "en"]),
   showFaces: z.boolean(),
   characters: z.array(characterOut),
   status: z.enum(["writing", "complete"]),
@@ -263,7 +276,182 @@ async function userPayload(ctx: Ctx, user: UserRow): Promise<z.infer<typeof user
     totalReads: myBooks.reduce((sum, b) => sum + b.reads, 0),
     inviteCode,
     invitedCount: invitedRows.length,
+    email: user.email,
+    emailVerified: user.emailVerifiedAt !== null,
   };
+}
+
+// ---------- email verification & password recovery ----------
+
+const emailField = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .max(120)
+  .regex(/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/, "اكتب إيميلًا صحيحًا");
+const emailCodeField = z.string().trim().regex(/^\d{6}$/, "رمز التحقق ٦ أرقام");
+const EMAIL_CODE_TTL_MS = 15 * 60 * 1000;
+const EMAIL_CODE_RESEND_MS = 60 * 1000;
+const EMAIL_CODE_MAX_ATTEMPTS = 5;
+
+function randomDigits(count: number): string {
+  const buf = new Uint8Array(count);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (b) => String(b % 10)).join("");
+}
+
+type EmailCodePurpose = "register" | "link" | "reset";
+
+const EMAIL_CODE_SUBJECT: Record<EmailCodePurpose, string> = {
+  register: "رمز التحقق لإنشاء حسابك في موقع قصص",
+  link: "رمز التحقق لربط إيميلك في موقع قصص",
+  reset: "رمز استعادة كلمة المرور في موقع قصص",
+};
+
+// The site has no mail server of its own: the code is delivered by the site
+// owner's agent through the owner's connected Gmail. Returns false when the
+// delivery task could not even be started (the code stays valid for resend).
+async function deliverEmailCode(
+  ctx: Ctx,
+  purpose: EmailCodePurpose,
+  email: string,
+  code: string,
+): Promise<boolean> {
+  // Reserved, undeliverable domains: never start a delivery task for them.
+  if (/@(example\.(com|org|net)|[^@]+\.(invalid|test|example))$/i.test(email)) return false;
+  const subject = EMAIL_CODE_SUBJECT[purpose];
+  const body = [
+    "أهلًا بك في موقع قصص 🌊",
+    "",
+    `رمز التحقق الخاص بك هو: ${code}`,
+    "",
+    "الرمز صالح لمدة ١٥ دقيقة. إذا لم تطلب هذا الرمز، تجاهل هذا الإيميل.",
+  ].join("\n");
+  try {
+    const result = await ctx.agent.spawnTask(
+      [
+        "مهمة إرسال إيميل تلقائي من موقع قصص (طلبها المستخدم داخل الموقع).",
+        `أرسل إيميلًا واحدًا فقط عبر Gmail المربوط إلى: ${email}`,
+        `العنوان حرفيًا: ${subject}`,
+        "النص حرفيًا:",
+        body,
+        "لا ترسل أي شيء آخر، ولا ترد على أي شخص، ولا تضف أي نص من عندك.",
+        "إذا لم يكن Gmail مربوطًا أو تعذّر الإرسال، أبلغ أن الإرسال تعذّر واذكر السبب باختصار.",
+      ].join("\n"),
+      { dedupeKey: `email-code-${purpose}-${email}-${await sha256Hex(code)}` },
+    );
+    return result.ok;
+  } catch {
+    return false;
+  }
+}
+
+// Issues a fresh code (replacing any previous one for the same purpose and
+// address), enforcing a resend cooldown and a global hourly cap so the
+// owner's mailbox cannot be used to spam arbitrary addresses.
+async function issueEmailCode(
+  ctx: Ctx,
+  purpose: EmailCodePurpose,
+  email: string,
+  ids: { userId?: number; pendingId?: number },
+): Promise<{ sent: boolean }> {
+  const db = ctx.db<typeof schema>();
+  const [existing] = await db
+    .select()
+    .from(schema.emailCodes)
+    .where(and(eq(schema.emailCodes.purpose, purpose), eq(schema.emailCodes.email, email)))
+    .orderBy(desc(schema.emailCodes.id))
+    .limit(1);
+  if (existing && Date.now() - existing.lastSentAt.getTime() < EMAIL_CODE_RESEND_MS) {
+    throw new Error("انتظر دقيقة قبل طلب رمز جديد");
+  }
+  const recent = await db
+    .select({ id: schema.emailCodes.id })
+    .from(schema.emailCodes)
+    .where(gt(schema.emailCodes.createdAt, new Date(Date.now() - 60 * 60 * 1000)));
+  if (recent.length >= 30) {
+    throw new Error("كثرت طلبات رموز التحقق، حاول بعد ساعة");
+  }
+  await db
+    .delete(schema.emailCodes)
+    .where(and(eq(schema.emailCodes.purpose, purpose), eq(schema.emailCodes.email, email)));
+  const code = randomDigits(6);
+  await db.insert(schema.emailCodes).values({
+    purpose,
+    email,
+    userId: ids.userId ?? null,
+    pendingId: ids.pendingId ?? null,
+    codeHash: await sha256Hex(`${purpose}:${email}:${code}`),
+    expiresAt: new Date(Date.now() + EMAIL_CODE_TTL_MS),
+    lastSentAt: new Date(),
+  });
+  const sent = await deliverEmailCode(ctx, purpose, email, code);
+  return { sent };
+}
+
+// Verifies a code, counting failed attempts and burning the code after too
+// many. Throws the given message for every failure mode alike.
+async function checkEmailCode(
+  ctx: Ctx,
+  purpose: EmailCodePurpose,
+  email: string,
+  code: string,
+  failMessage: string,
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const [row] = await db
+    .select()
+    .from(schema.emailCodes)
+    .where(and(eq(schema.emailCodes.purpose, purpose), eq(schema.emailCodes.email, email)))
+    .orderBy(desc(schema.emailCodes.id))
+    .limit(1);
+  if (!row || row.expiresAt.getTime() < Date.now()) throw new Error(failMessage);
+  const hash = await sha256Hex(`${purpose}:${email}:${code}`);
+  if (!timingSafeEqual(hash, row.codeHash)) {
+    const attempts = row.attempts + 1;
+    if (attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
+      await db.delete(schema.emailCodes).where(eq(schema.emailCodes.id, row.id));
+    } else {
+      await db
+        .update(schema.emailCodes)
+        .set({ attempts })
+        .where(eq(schema.emailCodes.id, row.id));
+    }
+    throw new Error(failMessage);
+  }
+  await db.delete(schema.emailCodes).where(eq(schema.emailCodes.id, row.id));
+}
+
+async function verifyCurrentPassword(user: UserRow, password: string): Promise<void> {
+  const hash = await hashPassword(password, user.salt);
+  if (!timingSafeEqual(hash, user.passwordHash)) {
+    throw new Error("كلمة المرور الحالية غير صحيحة");
+  }
+}
+
+// Sets a new password and signs out every other session (or all sessions
+// when keepTokenHash is null, e.g. after a recovery reset).
+async function setNewPassword(
+  ctx: Ctx,
+  user: UserRow,
+  newPassword: string,
+  keepTokenHash: string | null,
+): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const salt = randomHex(16);
+  await db
+    .update(schema.users)
+    .set({ salt, passwordHash: await hashPassword(newPassword, salt) })
+    .where(eq(schema.users.id, user.id));
+  if (keepTokenHash) {
+    await db
+      .delete(schema.sessions)
+      .where(
+        and(eq(schema.sessions.userId, user.id), ne(schema.sessions.tokenHash, keepTokenHash)),
+      );
+  } else {
+    await db.delete(schema.sessions).where(eq(schema.sessions.userId, user.id));
+  }
 }
 
 async function blobUrl(ctx: Ctx, key: string | null): Promise<string | null> {
@@ -303,6 +491,7 @@ async function bookPayload(
     minWords: book.minWords,
     maxWords: book.maxWords,
     buildMode: book.buildMode,
+    language: book.language,
     showFaces: book.showFaces === 1,
     characters: parseJson<Character[]>(book.charactersJson, []),
     status: book.status,
@@ -543,7 +732,8 @@ async function planOutlineBatch(
     isFinalBatch
       ? "هذه الدفعة الأخيرة: يجب أن تصل بالحبكة إلى ذروتها ثم خاتمة مكتملة ومُرضية في الفصل الأخير، وتُغلق الخيوط الرئيسية."
       : "هذه ليست الدفعة الأخيرة: صعّد التوتر وافتح خيوطا تُستكمل لاحقا، ولا تُنهِ القصة.",
-    "لكل فصل: عنوان عربي جميل، ملخص أحداث من 3 إلى 5 جمل يوضح ماذا يحدث وماذا يتغير، المكان الرئيسي للفصل بالعربية، ووصف بصري مفصل بالإنجليزية لهذا المكان تحديدا (placeVisual) يصلح لرسم لوحة تركز على المكان وأجوائه والأشياء الصغيرة فيه، لا على وجوه الشخصيات.",
+    langInstruction(book.language),
+    "لكل فصل: عنوان جميل بلغة الكتاب، ملخص أحداث من 3 إلى 5 جمل يوضح ماذا يحدث وماذا يتغير، المكان الرئيسي للفصل بالعربية، ووصف بصري مفصل بالإنجليزية لهذا المكان تحديدا (placeVisual) يصلح لرسم لوحة تركز على المكان وأجوائه والأشياء الصغيرة فيه، لا على وجوه الشخصيات.",
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -556,46 +746,135 @@ async function planOutlineBatch(
 
 export const Actions = {
   register: defineAction({
-    description: "Creates a new account with username and password and starts a session.",
+    description:
+      "Starts registration with username, display name, email and password: emails a 6-digit verification code and only creates the account once the code is entered (verifyRegistration).",
     request: z.object({
       username: z.string().trim().min(3).max(30),
       displayName: z.string().trim().min(1).max(60),
+      email: emailField,
       password: z.string().min(6).max(100),
       inviteCode: z.string().trim().max(20).default(""),
     }),
-    response: z.object({ token: z.string(), user: userOut }),
+    response: z.object({ email: z.string(), sent: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const username = args.username.toLowerCase();
-      const [existing] = await db
+      if (username.includes("@")) throw new Error("اسم المستخدم لا يحتوي على @، جرّب اسمًا آخر");
+      // Abandoned pending registrations free their username/email after a day.
+      await db
+        .delete(schema.pendingRegistrations)
+        .where(lt(schema.pendingRegistrations.createdAt, new Date(Date.now() - 24 * 60 * 60 * 1000)));
+      const [existingUser] = await db
         .select({ id: schema.users.id })
         .from(schema.users)
         .where(eq(schema.users.username, username))
         .limit(1);
-      if (existing) throw new Error("اسم المستخدم هذا مستخدم من قبل، جرّب اسما آخر");
-      let inviter: UserRow | undefined;
+      if (existingUser) throw new Error("اسم المستخدم هذا مستخدم من قبل، جرّب اسمًا آخر");
+      const [existingEmail] = await db
+        .select({ id: schema.users.id })
+        .from(schema.users)
+        .where(eq(schema.users.email, args.email))
+        .limit(1);
+      if (existingEmail) throw new Error("هذا الإيميل مسجّل في الموقع من قبل، سجّل دخولك أو استعد كلمة المرور");
       if (args.inviteCode) {
-        const [found] = await db
-          .select()
+        const [inviter] = await db
+          .select({ id: schema.users.id })
           .from(schema.users)
           .where(eq(schema.users.inviteCode, args.inviteCode.toUpperCase()))
           .limit(1);
-        if (!found) throw new Error("كود الدعوة غير صحيح، تأكد منه أو اتركه فاضيًا");
-        inviter = found;
+        if (!inviter) throw new Error("كود الدعوة غير صحيح، تأكد منه أو اتركه فاضيًا");
+      }
+      const [pendingByUsername] = await db
+        .select()
+        .from(schema.pendingRegistrations)
+        .where(eq(schema.pendingRegistrations.username, username))
+        .limit(1);
+      const [pendingByEmail] = await db
+        .select()
+        .from(schema.pendingRegistrations)
+        .where(eq(schema.pendingRegistrations.email, args.email))
+        .limit(1);
+      if (pendingByUsername && pendingByUsername.email !== args.email) {
+        throw new Error("اسم المستخدم هذا بانتظار التحقق بإيميل آخر، جرّب اسمًا آخر أو انتظر يومًا");
+      }
+      if (pendingByEmail && pendingByEmail.username !== username) {
+        throw new Error("هذا الإيميل بانتظار التحقق باسم مستخدم آخر، أكمل التحقق أو انتظر يومًا");
       }
       const salt = randomHex(16);
+      const values = {
+        username,
+        displayName: args.displayName,
+        email: args.email,
+        salt,
+        passwordHash: await hashPassword(args.password, salt),
+        inviteCode: args.inviteCode.toUpperCase(),
+      };
+      let pendingId: number;
+      if (pendingByEmail) {
+        await db
+          .update(schema.pendingRegistrations)
+          .set(values)
+          .where(eq(schema.pendingRegistrations.id, pendingByEmail.id));
+        pendingId = pendingByEmail.id;
+      } else {
+        const [pending] = await db
+          .insert(schema.pendingRegistrations)
+          .values(values)
+          .returning({ id: schema.pendingRegistrations.id });
+        if (!pending) throw new Error("تعذّر بدء التسجيل، حاول مرة أخرى");
+        pendingId = pending.id;
+      }
+      const { sent } = await issueEmailCode(ctx, "register", args.email, { pendingId });
+      return { email: args.email, sent };
+    },
+  }),
+
+  verifyRegistration: defineAction({
+    description:
+      "Completes registration by checking the emailed verification code, creates the account with its verified email, and starts a session.",
+    request: z.object({ email: emailField, code: emailCodeField }),
+    response: z.object({ token: z.string(), user: userOut }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [pending] = await db
+        .select()
+        .from(schema.pendingRegistrations)
+        .where(eq(schema.pendingRegistrations.email, args.email))
+        .limit(1);
+      if (!pending) throw new Error("ما لقينا تسجيلًا بانتظار التحقق بهذا الإيميل، سجّل من جديد");
+      await checkEmailCode(
+        ctx,
+        "register",
+        args.email,
+        args.code,
+        "رمز التحقق غير صحيح أو منتهٍ، تأكد منه أو اطلب رمزًا جديدًا",
+      );
+      let inviter: UserRow | undefined;
+      if (pending.inviteCode) {
+        const [found] = await db
+          .select()
+          .from(schema.users)
+          .where(eq(schema.users.inviteCode, pending.inviteCode))
+          .limit(1);
+        inviter = found;
+      }
       const [user] = await db
         .insert(schema.users)
         .values({
-          username,
-          displayName: args.displayName,
-          salt,
-          passwordHash: await hashPassword(args.password, salt),
+          username: pending.username,
+          displayName: pending.displayName,
+          email: pending.email,
+          emailVerifiedAt: new Date(),
+          salt: pending.salt,
+          passwordHash: pending.passwordHash,
           inviteCode: randomHex(4).toUpperCase(),
           invitedBy: inviter?.id ?? null,
         })
         .returning();
       if (!user) throw new Error("تعذّر إنشاء الحساب، حاول مرة أخرى");
+      await db
+        .delete(schema.pendingRegistrations)
+        .where(eq(schema.pendingRegistrations.id, pending.id));
       if (inviter) {
         await db
           .update(schema.users)
@@ -612,19 +891,40 @@ export const Actions = {
     },
   }),
 
+  resendRegistrationCode: defineAction({
+    description: "Emails a fresh registration verification code (one per minute).",
+    request: z.object({ email: emailField }),
+    response: z.object({ sent: z.boolean() }),
+    async handler(ctx, args) {
+      const [pending] = await ctx
+        .db<typeof schema>()
+        .select({ id: schema.pendingRegistrations.id })
+        .from(schema.pendingRegistrations)
+        .where(eq(schema.pendingRegistrations.email, args.email))
+        .limit(1);
+      if (!pending) throw new Error("ما لقينا تسجيلًا بانتظار التحقق بهذا الإيميل، سجّل من جديد");
+      return issueEmailCode(ctx, "register", args.email, { pendingId: pending.id });
+    },
+  }),
+
   login: defineAction({
-    description: "Logs in with username and password and starts a session.",
+    description: "Logs in with username or verified email plus password and starts a session.",
     request: z.object({
-      username: z.string().trim().min(1).max(30),
+      username: z.string().trim().min(1).max(120),
       password: z.string().min(1).max(100),
     }),
     response: z.object({ token: z.string(), user: userOut }),
     async handler(ctx, args) {
+      const identifier = args.username.toLowerCase();
       const [user] = await ctx
         .db<typeof schema>()
         .select()
         .from(schema.users)
-        .where(eq(schema.users.username, args.username.toLowerCase()))
+        .where(
+          identifier.includes("@")
+            ? eq(schema.users.email, identifier)
+            : eq(schema.users.username, identifier),
+        )
         .limit(1);
       if (!user) throw new Error("اسم المستخدم أو كلمة المرور غير صحيحة");
       const hash = await hashPassword(args.password, user.salt);
@@ -633,6 +933,252 @@ export const Actions = {
       }
       const token = await startSession(ctx, user.id);
       return { token, user: await userPayload(ctx, user) };
+    },
+  }),
+
+  requestPasswordReset: defineAction({
+    description:
+      "Emails a 6-digit password-reset code to the account's verified email when the username or email matches one; always answers the same way so accounts cannot be probed.",
+    request: z.object({ identifier: z.string().trim().min(1).max(120) }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const identifier = args.identifier.toLowerCase();
+      const [user] = await ctx
+        .db<typeof schema>()
+        .select()
+        .from(schema.users)
+        .where(
+          identifier.includes("@")
+            ? eq(schema.users.email, identifier)
+            : eq(schema.users.username, identifier),
+        )
+        .limit(1);
+      if (user?.email && user.emailVerifiedAt) {
+        try {
+          await issueEmailCode(ctx, "reset", user.email, { userId: user.id });
+        } catch {
+          // Cooldown/cap: stay silent so the answer never reveals the account.
+        }
+      }
+      return { ok: true };
+    },
+  }),
+
+  resetPasswordWithEmailCode: defineAction({
+    description:
+      "Sets a new password using the emailed reset code, signs out all other sessions, and starts a fresh session on the same account.",
+    request: z.object({
+      identifier: z.string().trim().min(1).max(120),
+      code: emailCodeField,
+      newPassword: z.string().min(6).max(100),
+    }),
+    response: z.object({ token: z.string(), user: userOut }),
+    async handler(ctx, args) {
+      const identifier = args.identifier.toLowerCase();
+      const [user] = await ctx
+        .db<typeof schema>()
+        .select()
+        .from(schema.users)
+        .where(
+          identifier.includes("@")
+            ? eq(schema.users.email, identifier)
+            : eq(schema.users.username, identifier),
+        )
+        .limit(1);
+      if (!user?.email || !user.emailVerifiedAt) {
+        throw new Error("رمز الاستعادة غير صحيح أو منتهٍ، تأكد منه أو اطلب رمزًا جديدًا");
+      }
+      await checkEmailCode(
+        ctx,
+        "reset",
+        user.email,
+        args.code,
+        "رمز الاستعادة غير صحيح أو منتهٍ، تأكد منه أو اطلب رمزًا جديدًا",
+      );
+      await setNewPassword(ctx, user, args.newPassword, null);
+      await ctx
+        .db<typeof schema>()
+        .delete(schema.recoveryCodes)
+        .where(eq(schema.recoveryCodes.userId, user.id));
+      const token = await startSession(ctx, user.id);
+      return { token, user: await userPayload(ctx, user) };
+    },
+  }),
+
+  resetPasswordWithRecoveryCode: defineAction({
+    description:
+      "Sets a new password using a one-time recovery code (saved by the user or given by the site owner), signs out all other sessions, and starts a fresh session on the same account with its plan and library intact.",
+    request: z.object({
+      username: z.string().trim().min(1).max(30),
+      code: z.string().trim().min(8).max(40),
+      newPassword: z.string().min(6).max(100),
+    }),
+    response: z.object({ token: z.string(), user: userOut }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const fail = "اسم المستخدم أو رمز الاستعادة غير صحيح أو منتهٍ";
+      const [user] = await db
+        .select()
+        .from(schema.users)
+        .where(eq(schema.users.username, args.username.toLowerCase()))
+        .limit(1);
+      if (!user) throw new Error(fail);
+      const normalized = args.code.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+      const codeHash = await sha256Hex(normalized);
+      const [row] = await db
+        .select()
+        .from(schema.recoveryCodes)
+        .where(
+          and(
+            eq(schema.recoveryCodes.userId, user.id),
+            eq(schema.recoveryCodes.codeHash, codeHash),
+          ),
+        )
+        .limit(1);
+      if (!row || row.usedAt || row.expiresAt.getTime() < Date.now()) {
+        // Count the miss against the account's active codes so guessing is
+        // capped; a code burns after 10 failed attempts.
+        const active = await db
+          .select()
+          .from(schema.recoveryCodes)
+          .where(eq(schema.recoveryCodes.userId, user.id));
+        for (const activeRow of active) {
+          if (activeRow.usedAt) continue;
+          const attempts = activeRow.attempts + 1;
+          if (attempts >= 10) {
+            await db
+              .delete(schema.recoveryCodes)
+              .where(eq(schema.recoveryCodes.id, activeRow.id));
+          } else {
+            await db
+              .update(schema.recoveryCodes)
+              .set({ attempts })
+              .where(eq(schema.recoveryCodes.id, activeRow.id));
+          }
+        }
+        throw new Error(fail);
+      }
+      await db
+        .update(schema.recoveryCodes)
+        .set({ usedAt: new Date() })
+        .where(eq(schema.recoveryCodes.id, row.id));
+      await setNewPassword(ctx, user, args.newPassword, null);
+      const token = await startSession(ctx, user.id);
+      return { token, user: await userPayload(ctx, user) };
+    },
+  }),
+
+  changePassword: defineAction({
+    description:
+      "Changes the signed-in user's password after checking the current one, and signs out all other sessions.",
+    request: z.object({
+      token: z.string().min(1),
+      currentPassword: z.string().min(1).max(100),
+      newPassword: z.string().min(6).max(100),
+    }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const user = await requireUser(ctx, args.token);
+      await verifyCurrentPassword(user, args.currentPassword);
+      if (args.newPassword === args.currentPassword) {
+        throw new Error("كلمة المرور الجديدة نفس الحالية، اختر واحدة مختلفة");
+      }
+      await setNewPassword(ctx, user, args.newPassword, await sha256Hex(args.token));
+      return { ok: true };
+    },
+  }),
+
+  createRecoveryCode: defineAction({
+    description:
+      "Creates a one-time recovery code for the signed-in user (shown once, stored hashed, valid 180 days, replaces any previous code) after checking the current password.",
+    request: z.object({
+      token: z.string().min(1),
+      currentPassword: z.string().min(1).max(100),
+    }),
+    response: z.object({ code: z.string(), expiresAt: z.string() }),
+    async handler(ctx, args) {
+      const user = await requireUser(ctx, args.token);
+      await verifyCurrentPassword(user, args.currentPassword);
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.recoveryCodes).where(eq(schema.recoveryCodes.userId, user.id));
+      const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+      const buf = new Uint8Array(16);
+      crypto.getRandomValues(buf);
+      const raw = Array.from(buf, (b) => alphabet[b % alphabet.length]).join("");
+      const expiresAt = new Date(Date.now() + 180 * 24 * 60 * 60 * 1000);
+      await db.insert(schema.recoveryCodes).values({
+        userId: user.id,
+        codeHash: await sha256Hex(raw),
+        expiresAt,
+      });
+      const code = [0, 4, 8, 12].map((i) => raw.slice(i, i + 4)).join("-");
+      return { code, expiresAt: expiresAt.toISOString() };
+    },
+  }),
+
+  requestLinkEmail: defineAction({
+    description:
+      "Emails a verification code to link (or change) the signed-in account's email, after checking the current password. Lets older accounts without an email add one.",
+    request: z.object({
+      token: z.string().min(1),
+      email: emailField,
+      currentPassword: z.string().min(1).max(100),
+    }),
+    response: z.object({ email: z.string(), sent: z.boolean() }),
+    async handler(ctx, args) {
+      const user = await requireUser(ctx, args.token);
+      await verifyCurrentPassword(user, args.currentPassword);
+      const db = ctx.db<typeof schema>();
+      const [other] = await db
+        .select({ id: schema.users.id })
+        .from(schema.users)
+        .where(eq(schema.users.email, args.email))
+        .limit(1);
+      if (other && other.id !== user.id) {
+        throw new Error("هذا الإيميل مربوط بحساب آخر في الموقع");
+      }
+      const [pending] = await db
+        .select({ id: schema.pendingRegistrations.id })
+        .from(schema.pendingRegistrations)
+        .where(eq(schema.pendingRegistrations.email, args.email))
+        .limit(1);
+      if (pending) throw new Error("هذا الإيميل بانتظار التحقق لتسجيل جديد، جرّب إيميلًا آخر");
+      const { sent } = await issueEmailCode(ctx, "link", args.email, { userId: user.id });
+      return { email: args.email, sent };
+    },
+  }),
+
+  verifyLinkEmail: defineAction({
+    description: "Completes email linking by checking the emailed code and saving the verified email on the account.",
+    request: z.object({ token: z.string().min(1), code: emailCodeField }),
+    response: z.object({ user: userOut }),
+    async handler(ctx, args) {
+      const user = await requireUser(ctx, args.token);
+      const db = ctx.db<typeof schema>();
+      const [row] = await db
+        .select()
+        .from(schema.emailCodes)
+        .where(
+          and(eq(schema.emailCodes.purpose, "link"), eq(schema.emailCodes.userId, user.id)),
+        )
+        .orderBy(desc(schema.emailCodes.id))
+        .limit(1);
+      if (!row) throw new Error("اطلب رمز تحقق أولًا من خانة ربط الإيميل");
+      await checkEmailCode(
+        ctx,
+        "link",
+        row.email,
+        args.code,
+        "رمز التحقق غير صحيح أو منتهٍ، تأكد منه أو اطلب رمزًا جديدًا",
+      );
+      const [updated] = await db
+        .update(schema.users)
+        .set({ email: row.email, emailVerifiedAt: new Date() })
+        .where(eq(schema.users.id, user.id))
+        .returning();
+      if (!updated) throw new Error("تعذّر ربط الإيميل، حاول مرة أخرى");
+      ctx.invalidateQueries();
+      return { user: await userPayload(ctx, updated) };
     },
   }),
 
@@ -688,6 +1234,7 @@ export const Actions = {
       audience: z.string().trim().max(60).default(""),
       setting: z.string().trim().max(300).default(""),
       characters: z.array(characterIn).min(1).max(8),
+      language: langField,
     }),
     response: z.object({
       sets: z.array(
@@ -726,6 +1273,9 @@ export const Actions = {
         "قدّم 3 مجموعات مختلفة الروح بوضوح (مثلا: أسماء من بيئة القصة نفسها، أسماء ذات معنى رمزي مرتبط بالحبكة، أسماء عصرية بسيطة) مع عنوان قصير لكل مجموعة يصف روحها.",
         "لكل اسم: الدور في القصة، وسبب اختياره مرتبطا تحديدا بفكرة هذه القصة وعالمها وزمانها ومكانها ووصف الشخصية إن وُجد — لا تبريرات عامة تصلح لأي قصة.",
         "راعِ ثقافة عالم القصة وعصرها في الأسماء، وتجنب الأسماء المشهورة جدا لأعمال معروفة.",
+        args.language === "en"
+          ? "IMPORTANT: Write the set labels, roles and reasons in English. The names themselves must fit the story's world and era; if that world is Arabic, give the names in Latin transliteration."
+          : "",
       ]
         .filter(Boolean)
         .join("\n");
@@ -760,6 +1310,7 @@ export const Actions = {
       lengthTier: z.enum(["short", "medium", "full"]),
       targetWords: z.number().int().min(15000).max(150000),
       buildMode: z.enum(["full", "chapters"]),
+      language: langField,
       showFaces: z.boolean().default(false),
       group: z.boolean().default(false),
       characters: z
@@ -811,6 +1362,7 @@ export const Actions = {
         plannedChapters <= firstBatch
           ? "هذه كل فصول الكتاب: أوصل الحبكة إلى ذروة وخاتمة مكتملة في الفصل الأخير."
           : "هذه دفعة أولى فقط من الفصول: ابدأ بقوة وصعّد، ولا تُنهِ القصة.",
+        langInstruction(args.language),
       ]
         .filter(Boolean)
         .join("\n");
@@ -831,7 +1383,15 @@ export const Actions = {
         const refined = plan.characters[i];
         return {
           name: c.name,
-          role: refined?.role ?? (i === 0 ? "البطل" : "شخصية مساندة"),
+          role:
+            refined?.role ??
+            (args.language === "en"
+              ? i === 0
+                ? "Protagonist"
+                : "Supporting character"
+              : i === 0
+                ? "البطل"
+                : "شخصية مساندة"),
           description: refined?.description || c.description,
         };
       });
@@ -846,7 +1406,7 @@ export const Actions = {
         .insert(schema.books)
         .values({
           userId: user.id,
-          title: plan.title.trim() || "كتاب بلا عنوان",
+          title: plan.title.trim() || (args.language === "en" ? "Untitled Book" : "كتاب بلا عنوان"),
           summary: plan.summary,
           idea: args.idea,
           genre: args.genre,
@@ -857,6 +1417,7 @@ export const Actions = {
           minWords: tier.min,
           maxWords: tier.max,
           buildMode: args.buildMode,
+          language: args.language,
           showFaces: args.showFaces ? 1 : 0,
           charactersJson: JSON.stringify(characters),
           outlineJson: JSON.stringify(plan.chapters.slice(0, firstBatch)),
@@ -1012,14 +1573,21 @@ export const Actions = {
         [
           "قواعد الأسلوب الإلزامية:",
           "- فقرات منفصلة بسطر فارغ بين كل فقرة وأخرى، ومسافات مريحة كالروايات المطبوعة.",
-          "- الحوار في أسطر مستقلة بين «»، ولكل متكلم سطره، مع إيماءات وحركات صغيرة حول الحوار.",
-          "- علامات ترقيم عربية صحيحة: الفاصلة العربية ، والنقطة . وعلامتا الاستفهام ؟ والتعجب ! ونقاط الحذف … عند الحاجة.",
+          book.language === "en"
+            ? "- Dialogue in double quotation marks, each speaker on their own line, with small gestures and movements around the dialogue."
+            : "- الحوار في أسطر مستقلة بين «»، ولكل متكلم سطره، مع إيماءات وحركات صغيرة حول الحوار.",
+          book.language === "en"
+            ? "- Correct English punctuation throughout."
+            : "- علامات ترقيم عربية صحيحة: الفاصلة العربية ، والنقطة . وعلامتا الاستفهام ؟ والتعجب ! ونقاط الحذف … عند الحاجة.",
           "- اهتم بكل تفصيلة صغيرة: الأصوات، الروائح، ملمس الأشياء، الضوء، تعبيرات الوجوه، ما تخفيه الشخصيات وما تظهره.",
           "- أظهر ولا تخبر: حوّل المشاعر إلى أفعال وصور حسية.",
           "- حافظ على أسماء الشخصيات وصفاتها وعلاقاتها كما هي، وعلى تسلسل الأحداث دون تناقض.",
           "- لا عناوين فرعية داخل الفصل، ولا شرح ولا تعليق خارج النص، ولا ذكر أنك ذكاء اصطناعي.",
           `- طول الفصل بين ${low} و${high} كلمة تقريبا. هذا مهم: لا تختصر الأحداث، عِشها مشهدا مشهدا.`,
-        ].join("\n"),
+          langInstruction(book.language),
+        ]
+          .filter(Boolean)
+          .join("\n"),
       ]
         .filter(Boolean)
         .join("\n\n");
@@ -1458,6 +2026,7 @@ export const Actions = {
       audience: z.string().trim().max(60).default(""),
       setting: z.string().trim().max(300).default(""),
       group: z.boolean().default(false),
+      language: langField,
     }),
     response: z.object({ book: bookOut }),
     async handler(ctx, args) {
@@ -1478,6 +2047,7 @@ export const Actions = {
           minWords: 0,
           maxWords: 0,
           buildMode: "chapters",
+          language: args.language,
           charactersJson: "[]",
           outlineJson: "[]",
           coverImagePrompt: args.idea || args.title,
@@ -1809,6 +2379,7 @@ export const Actions = {
       draft: z.string().max(20000).default(""),
       question: z.string().trim().max(1000).default(""),
       mode: z.enum(["ask", "evaluate", "polish", "continue", "titles"]).default("ask"),
+      language: langField,
     }),
     response: z.object({ answer: z.string() }),
     async handler(ctx, args) {
@@ -1847,7 +2418,9 @@ export const Actions = {
         args.draft.trim() ? `مسودة المستخدم الحالية:\n${args.draft.slice(-8000)}` : "لا مسودة مرفقة بعد.",
         args.question ? `سؤال المستخدم: ${args.question}` : "",
         modeInstruction,
-        "اكتب بالعربية الفصيحة القريبة من القارئ، وكن محددًا ومشجعًا دون مجاملة فارغة.",
+        args.language === "en"
+          ? "Write your whole answer in English, specific and encouraging without empty flattery. If you polish or continue the draft, use correct English punctuation and dialogue in double quotation marks on its own lines."
+          : "اكتب بالعربية الفصيحة القريبة من القارئ، وكن محددًا ومشجعًا دون مجاملة فارغة.",
       ]
         .filter(Boolean)
         .join("\n\n");

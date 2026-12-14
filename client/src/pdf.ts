@@ -9,6 +9,7 @@ export interface PdfChapter {
 }
 
 export interface PdfBook {
+  language?: "ar" | "en";
   title: string;
   summary: string;
   characters: { name: string; role: string; description: string }[];
@@ -30,7 +31,7 @@ function loadImage(url: string): Promise<HTMLImageElement | null> {
   });
 }
 
-function newPage(): [HTMLCanvasElement, CanvasRenderingContext2D] {
+function newPage(en = false): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const canvas = document.createElement("canvas");
   canvas.width = W;
   canvas.height = H;
@@ -38,7 +39,7 @@ function newPage(): [HTMLCanvasElement, CanvasRenderingContext2D] {
   if (!ctx) throw new Error("canvas unavailable");
   ctx.fillStyle = "#fdfaf2";
   ctx.fillRect(0, 0, W, H);
-  ctx.direction = "rtl";
+  ctx.direction = en ? "ltr" : "rtl";
   return [canvas, ctx];
 }
 
@@ -89,27 +90,31 @@ function wrapLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number
   return lines;
 }
 
-function drawWatermark(ctx: CanvasRenderingContext2D) {
+function drawWatermark(ctx: CanvasRenderingContext2D, en = false) {
   ctx.save();
   ctx.translate(W / 2, H / 2);
   ctx.rotate(-Math.PI / 6);
-  ctx.font = "700 92px Amiri, serif";
+  ctx.font = en ? "700 92px Georgia, serif" : "700 92px Amiri, serif";
   ctx.textAlign = "center";
   ctx.fillStyle = "rgba(11, 80, 120, 0.10)";
-  ctx.fillText("موقع قصص", 0, 0);
+  ctx.fillText(en ? "Story Site" : "موقع قصص", 0, 0);
   ctx.restore();
 }
 
-function drawFooter(ctx: CanvasRenderingContext2D, pageNo: number, premium: boolean) {
+function drawFooter(ctx: CanvasRenderingContext2D, pageNo: number, premium: boolean, en = false) {
   ctx.save();
   ctx.font = "24px 'IBM Plex Sans Arabic', sans-serif";
   ctx.fillStyle = "rgba(60, 70, 80, 0.75)";
   ctx.textAlign = "center";
   ctx.fillText(String(pageNo), W / 2, H - 38);
   if (!premium) {
-    ctx.textAlign = "right";
+    ctx.textAlign = en ? "left" : "right";
     ctx.font = "20px 'IBM Plex Sans Arabic', sans-serif";
-    ctx.fillText("© موقع قصص — جميع الحقوق محفوظة", W - MARGIN, H - 38);
+    ctx.fillText(
+      en ? "© Story Site — All rights reserved" : "© موقع قصص — جميع الحقوق محفوظة",
+      en ? MARGIN : W - MARGIN,
+      H - 38,
+    );
   }
   ctx.restore();
 }
@@ -120,6 +125,10 @@ export async function buildBookPdf(
   premium: boolean,
   onProgress: (done: number, totalEstimate: number) => void,
 ): Promise<Blob> {
+  const en = book.language === "en";
+  const serif = en ? "Georgia, serif" : "Amiri, serif";
+  const align: CanvasTextAlign = en ? "left" : "right";
+  const textX = en ? MARGIN : W - MARGIN;
   const pages: Uint8Array[] = [];
   let pageNo = 0;
   const totalEstimate = chapters.length * 6 + 4;
@@ -128,8 +137,8 @@ export async function buildBookPdf(
     pageNo += 1;
     const ctx = canvas.getContext("2d");
     if (ctx) {
-      if (!premium) drawWatermark(ctx);
-      if (withFooter) drawFooter(ctx, pageNo, premium);
+      if (!premium) drawWatermark(ctx, en);
+      if (withFooter) drawFooter(ctx, pageNo, premium, en);
     }
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob(resolve, "image/jpeg", 0.82),
@@ -143,7 +152,7 @@ export async function buildBookPdf(
 
   // Cover page
   {
-    const [canvas, ctx] = newPage();
+    const [canvas, ctx] = newPage(en);
     const cover = book.coverUrl ? await loadImage(book.coverUrl) : null;
     if (cover) {
       drawImageContain(ctx, cover, 0, 0, W, H);
@@ -159,57 +168,57 @@ export async function buildBookPdf(
       ctx.fillStyle = "#eaf6ff";
     }
     ctx.textAlign = "center";
-    ctx.font = "700 84px Amiri, serif";
+    ctx.font = `700 84px ${serif}`;
     const titleLines = wrapLines(ctx, book.title, W - MARGIN * 2);
     titleLines.forEach((line, i) => {
       ctx.fillText(line, W / 2, H - 240 + i * 104 - (titleLines.length - 1) * 52);
     });
     if (!premium) {
       ctx.font = "28px 'IBM Plex Sans Arabic', sans-serif";
-      ctx.fillText("صُنع في موقع قصص", W / 2, H - 92);
+      ctx.fillText(en ? "Made on Story Site" : "صُنع في موقع قصص", W / 2, H - 92);
     }
     await push(canvas, false);
   }
 
   // Summary + characters page(s)
   {
-    let [canvas, ctx] = newPage();
+    let [canvas, ctx] = newPage(en);
     let y = MARGIN + 40;
     const heading = (text: string) => {
-      ctx.font = "700 52px Amiri, serif";
+      ctx.font = `700 52px ${serif}`;
       ctx.fillStyle = "#06283d";
-      ctx.textAlign = "right";
-      ctx.fillText(text, W - MARGIN, y);
+      ctx.textAlign = align;
+      ctx.fillText(text, textX, y);
       y += 30;
       ctx.fillStyle = "#c9a24b";
-      ctx.fillRect(W - MARGIN - 150, y, 150, 4);
+      ctx.fillRect(en ? MARGIN : W - MARGIN - 150, y, 150, 4);
       y += 58;
     };
     const body = async (text: string, size = 31, gap = 34) => {
-      ctx.font = `${size}px Amiri, serif`;
+      ctx.font = `${size}px ${serif}`;
       ctx.fillStyle = "#1d2b33";
-      ctx.textAlign = "right";
+      ctx.textAlign = align;
       for (const para of text.split(/\n\s*\n/).filter(Boolean)) {
         for (const line of wrapLines(ctx, para.trim(), W - MARGIN * 2)) {
           if (y > H - MARGIN - 40) {
             await push(canvas);
-            [canvas, ctx] = newPage();
+            [canvas, ctx] = newPage(en);
             y = MARGIN + 40;
-            ctx.font = `${size}px Amiri, serif`;
+            ctx.font = `${size}px ${serif}`;
             ctx.fillStyle = "#1d2b33";
-            ctx.textAlign = "right";
+            ctx.textAlign = align;
           }
-          ctx.fillText(line, W - MARGIN, y);
+          ctx.fillText(line, textX, y);
           y += size * 1.75;
         }
         y += gap;
       }
     };
-    heading("ملخص الكتاب");
+    heading(en ? "Book Summary" : "ملخص الكتاب");
     await body(book.summary);
     if (book.characters.length) {
       y += 26;
-      heading("الشخصيات");
+      heading(en ? "Characters" : "الشخصيات");
       for (const c of book.characters) {
         await body(`${c.name} — ${c.role}`, 34, 6);
         if (c.description) await body(c.description, 29, 30);
@@ -222,7 +231,7 @@ export async function buildBookPdf(
   for (const chapter of chapters) {
     const img = chapter.imageUrl ? await loadImage(chapter.imageUrl) : null;
     {
-      const [canvas, ctx] = newPage();
+      const [canvas, ctx] = newPage(en);
       if (img) {
         drawImageContain(ctx, img, 0, 0, W, H);
         const grad = ctx.createLinearGradient(0, H * 0.62, 0, H);
@@ -238,21 +247,21 @@ export async function buildBookPdf(
       }
       ctx.textAlign = "center";
       ctx.font = "600 40px 'IBM Plex Sans Arabic', sans-serif";
-      ctx.fillText(`الفصل ${chapter.idx + 1}`, W / 2, H - 250);
-      ctx.font = "700 68px Amiri, serif";
+      ctx.fillText(en ? `Chapter ${chapter.idx + 1}` : `الفصل ${chapter.idx + 1}`, W / 2, H - 250);
+      ctx.font = `700 68px ${serif}`;
       const lines = wrapLines(ctx, chapter.title, W - MARGIN * 2);
       lines.forEach((line, i) => ctx.fillText(line, W / 2, H - 160 + i * 86));
       await push(canvas, false);
     }
 
-    let [canvas, ctx] = newPage();
+    let [canvas, ctx] = newPage(en);
     let y = MARGIN + 30;
     ctx.textAlign = "center";
     ctx.font = "600 30px 'IBM Plex Sans Arabic', sans-serif";
     ctx.fillStyle = "#0b6fa4";
-    ctx.fillText(`الفصل ${chapter.idx + 1}`, W / 2, y);
+    ctx.fillText(en ? `Chapter ${chapter.idx + 1}` : `الفصل ${chapter.idx + 1}`, W / 2, y);
     y += 74;
-    ctx.font = "700 56px Amiri, serif";
+    ctx.font = `700 56px ${serif}`;
     ctx.fillStyle = "#06283d";
     for (const line of wrapLines(ctx, chapter.title, W - MARGIN * 2)) {
       ctx.fillText(line, W / 2, y);
@@ -262,17 +271,18 @@ export async function buildBookPdf(
 
     const paragraphs = chapter.content.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
     for (const para of paragraphs) {
-      const isDialogue = para.startsWith("«") || para.startsWith('"');
-      ctx.font = "33px Amiri, serif";
+      const isDialogue =
+        para.startsWith("«") || para.startsWith('"') || para.startsWith("“");
+      ctx.font = `33px ${serif}`;
       ctx.fillStyle = "#1d2b33";
-      ctx.textAlign = "right";
+      ctx.textAlign = align;
       const lines = wrapLines(ctx, para, W - MARGIN * 2 - (isDialogue ? 26 : 0));
       for (const line of lines) {
         if (y > H - MARGIN - 30) {
           await push(canvas);
-          [canvas, ctx] = newPage();
+          [canvas, ctx] = newPage(en);
           y = MARGIN + 40;
-          ctx.font = "33px Amiri, serif";
+          ctx.font = `33px ${serif}`;
           ctx.fillStyle = "#1d2b33";
           ctx.textAlign = "right";
         }

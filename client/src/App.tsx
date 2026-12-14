@@ -5,6 +5,7 @@ import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import { buildBookPdf } from "./pdf";
+import { getCurrentLang, useInterfaceTranslation, type Lang } from "./i18n";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -13,7 +14,7 @@ type Book = ApiResponse<typeof api, "listBooks">["books"][number];
 type ChapterMeta = ApiResponse<typeof api, "getBook">["chapters"][number];
 type NameSet = ApiResponse<typeof api, "suggestNames">["sets"][number];
 
-const fmt = (n: number) => n.toLocaleString("ar-EG");
+const fmt = (n: number) => n.toLocaleString(getCurrentLang() === "en" ? "en-US" : "ar-EG");
 
 type Plan = User["plan"];
 const PLAN_INFO: Record<Plan, { name: string }> = {
@@ -53,12 +54,31 @@ const QUOTES = [
   "المكتبة بحرٌ من ورق، وأنت قبطانها الوحيد.",
 ];
 
-function pickQuote(): string {
-  const last = localStorage.getItem("qss-last-quote");
-  let idx = Math.floor(Math.random() * QUOTES.length);
-  if (QUOTES[idx] === last) idx = (idx + 1) % QUOTES.length;
-  const quote = QUOTES[idx] ?? QUOTES[0] ?? "";
-  localStorage.setItem("qss-last-quote", quote);
+const QUOTES_EN = [
+  "Every book is a small sea, and every reader a diver searching for a pearl.",
+  "When books sink, stories float.",
+  "Write your story as if the sea reads it first.",
+  "In the depths of every small idea, a novel waits for someone to wake it.",
+  "The stars do not only light the way; they remind you the story is bigger than you.",
+  "Some books are not read; they are dived into.",
+  "The first chapter is a wave; what follows is an ocean.",
+  "Whoever holds one honest idea holds the beginning of a whole library.",
+  "Ink is another kind of water, and the page is its first shore.",
+  "Do not fear sinking into your story; here, sinking is the beginning of floating.",
+  "Every hero was once a frightened line in someone's notebook.",
+  "The sun rises on the stories that dare to be told.",
+  "Between the first word and the last, a whole lifetime is lived by others.",
+  "A library is a sea of paper, and you are its only captain.",
+];
+
+function pickQuote(lang: Lang): string {
+  const quotes = lang === "en" ? QUOTES_EN : QUOTES;
+  const key = `qss-last-quote-${lang}`;
+  const last = localStorage.getItem(key);
+  let idx = Math.floor(Math.random() * quotes.length);
+  if (quotes[idx] === last) idx = (idx + 1) % quotes.length;
+  const quote = quotes[idx] ?? quotes[0] ?? "";
+  localStorage.setItem(key, quote);
   return quote;
 }
 
@@ -83,6 +103,25 @@ const GENRES = [
   "أطفال",
 ];
 const AUDIENCES = ["", "أطفال", "يافعون", "شباب", "بالغون", "الجميع"];
+const GENRE_EN: Record<string, string> = {
+  "فانتازيا": "Fantasy",
+  "خيال علمي": "Science fiction",
+  "غموض وتشويق": "Mystery & suspense",
+  "رعب": "Horror",
+  "رومانسي": "Romance",
+  "تاريخي": "Historical",
+  "مغامرات": "Adventure",
+  "دراما": "Drama",
+  "كوميدي": "Comedy",
+  "أطفال": "Children",
+};
+const AUDIENCE_EN: Record<string, string> = {
+  "أطفال": "Children",
+  "يافعون": "Teens",
+  "شباب": "Young adults",
+  "بالغون": "Adults",
+  "الجميع": "Everyone",
+};
 
 /* ---------------- cinematic scene: sinking books ---------------- */
 
@@ -239,7 +278,7 @@ function QuoteBanner({ quote }: { quote: string }) {
         className="text-2xl leading-relaxed font-bold sm:text-3xl"
         style={{ fontFamily: "var(--font-serif)", color: "var(--text)" }}
       >
-        «{quote}»
+        {/[\u0600-\u06FF]/.test(quote) ? `«${quote}»` : `“${quote}”`}
       </blockquote>
     </figure>
   );
@@ -353,33 +392,147 @@ function AuthScreen({
   quote: string;
   onAuthed: (token: string) => void;
 }) {
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<"login" | "register" | "verify" | "recover">("login");
+  const [recoverBy, setRecoverBy] = useState<"email" | "code">("email");
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [inviteCode, setInviteCode] = useState("");
+  const [code, setCode] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [resetSent, setResetSent] = useState(false);
+  const [sent, setSent] = useState(true);
+  const [resendIn, setResendIn] = useState(0);
   const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
 
-  const submit = useMutation({
-    mutationFn: async () =>
-      mode === "register"
-        ? await api.register({
-            username: username.trim(),
-            displayName: displayName.trim(),
-            password,
-            inviteCode: inviteCode.trim(),
-          })
-        : await api.login({ username: username.trim(), password }),
+  useEffect(() => {
+    if (resendIn <= 0) return;
+    const t = setTimeout(() => setResendIn(resendIn - 1), 1000);
+    return () => clearTimeout(t);
+  }, [resendIn]);
+
+  const fail = (e: unknown) => setError(e instanceof Error ? e.message : "حدث خطأ، حاول مرة أخرى");
+
+  const login = useMutation({
+    mutationFn: () => api.login({ username: username.trim(), password }),
     onSuccess: (data) => onAuthed(data.token),
-    onError: (e) => setError(e instanceof Error ? e.message : "حدث خطأ، حاول مرة أخرى"),
+    onError: fail,
+  });
+  const register = useMutation({
+    mutationFn: () =>
+      api.register({
+        username: username.trim(),
+        displayName: displayName.trim(),
+        email: email.trim(),
+        password,
+        inviteCode: inviteCode.trim(),
+      }),
+    onSuccess: (data) => {
+      setSent(data.sent);
+      setCode("");
+      setResendIn(60);
+      setMode("verify");
+    },
+    onError: fail,
+  });
+  const verify = useMutation({
+    mutationFn: () => api.verifyRegistration({ email: email.trim(), code: code.trim() }),
+    onSuccess: (data) => onAuthed(data.token),
+    onError: fail,
+  });
+  const resend = useMutation({
+    mutationFn: () => api.resendRegistrationCode({ email: email.trim() }),
+    onSuccess: (data) => {
+      setSent(data.sent);
+      setResendIn(60);
+      setInfo(
+        data.sent
+          ? "أرسلنا رمزًا جديدًا إلى إيميلك"
+          : "تعذّر بدء إرسال الإيميل حاليًا، جرّب بعد دقيقة أو تواصل مع مالك الموقع",
+      );
+    },
+    onError: fail,
+  });
+  const requestReset = useMutation({
+    mutationFn: () => api.requestPasswordReset({ identifier: username.trim() }),
+    onSuccess: () => {
+      setResetSent(true);
+      setInfo("إذا كان حسابك مربوطًا بإيميل موثّق، بيوصلك رمز استعادة خلال دقائق. شيّك على البريد الوارد والمزعج");
+    },
+    onError: fail,
+  });
+  const resetByEmail = useMutation({
+    mutationFn: () =>
+      api.resetPasswordWithEmailCode({
+        identifier: username.trim(),
+        code: code.trim(),
+        newPassword,
+      }),
+    onSuccess: (data) => onAuthed(data.token),
+    onError: fail,
+  });
+  const resetByCode = useMutation({
+    mutationFn: () =>
+      api.resetPasswordWithRecoveryCode({
+        username: username.trim(),
+        code: code.trim(),
+        newPassword,
+      }),
+    onSuccess: (data) => onAuthed(data.token),
+    onError: fail,
   });
 
-  const validate = () => {
-    if (username.trim().length < 3) return setError("اسم المستخدم ٣ أحرف على الأقل");
-    if (mode === "register" && !displayName.trim()) return setError("اكتب اسمك اللي بيظهر في الموقع");
-    if (password.length < 6) return setError("كلمة المرور ٦ أحرف على الأقل");
+  const busy =
+    login.isPending ||
+    register.isPending ||
+    verify.isPending ||
+    resend.isPending ||
+    requestReset.isPending ||
+    resetByEmail.isPending ||
+    resetByCode.isPending;
+
+  const checkNewPassword = () => {
+    if (newPassword.length < 6) return setError("كلمة المرور الجديدة ٦ أحرف على الأقل"), false;
+    if (newPassword !== confirmPassword) return setError("كلمتا المرور غير متطابقتين"), false;
+    return true;
+  };
+
+  const submit = () => {
     setError("");
-    submit.mutate();
+    setInfo("");
+    if (mode === "login") {
+      if (!username.trim()) return setError("اكتب اسم المستخدم أو الإيميل");
+      if (!password) return setError("اكتب كلمة المرور");
+      login.mutate();
+    } else if (mode === "register") {
+      if (username.trim().length < 3) return setError("اسم المستخدم ٣ أحرف على الأقل");
+      if (!displayName.trim()) return setError("اكتب اسمك اللي بيظهر في الموقع");
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim())) return setError("اكتب إيميلًا صحيحًا، بيوصلك عليه رمز التحقق");
+      if (password.length < 6) return setError("كلمة المرور ٦ أحرف على الأقل");
+      register.mutate();
+    } else if (mode === "verify") {
+      if (!/^\d{6}$/.test(code.trim())) return setError("رمز التحقق ٦ أرقام");
+      verify.mutate();
+    } else if (recoverBy === "email") {
+      if (!username.trim()) return setError("اكتب اسم المستخدم أو الإيميل");
+      if (!resetSent) return requestReset.mutate();
+      if (!/^\d{6}$/.test(code.trim())) return setError("رمز الاستعادة ٦ أرقام");
+      if (checkNewPassword()) resetByEmail.mutate();
+    } else {
+      if (!username.trim()) return setError("اكتب اسم المستخدم");
+      if (code.trim().length < 8) return setError("اكتب رمز الاستعادة كاملًا");
+      if (checkNewPassword()) resetByCode.mutate();
+    }
+  };
+
+  const switchMode = (next: typeof mode) => {
+    setMode(next);
+    setError("");
+    setInfo("");
+    setCode("");
   };
 
   return (
@@ -401,31 +554,96 @@ function AuthScreen({
       </div>
 
       <section className="panel fade-rise mt-8 p-6" style={{ animationDelay: "0.22s" }}>
-        <div className="mb-5 grid grid-cols-2 gap-2" role="tablist" aria-label="تسجيل الدخول أو إنشاء حساب">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "login"}
-            className={mode === "login" ? "btn-cine px-4 py-2.5" : "btn-ghost px-4 py-2.5"}
-            onClick={() => setMode("login")}
-          >
-            تسجيل الدخول
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "register"}
-            className={mode === "register" ? "btn-cine px-4 py-2.5" : "btn-ghost px-4 py-2.5"}
-            onClick={() => setMode("register")}
-          >
-            حساب جديد
-          </button>
-        </div>
+        {(mode === "login" || mode === "register") && (
+          <div className="mb-5 grid grid-cols-2 gap-2" role="tablist" aria-label="تسجيل الدخول أو إنشاء حساب">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "login"}
+              className={mode === "login" ? "btn-cine px-4 py-2.5" : "btn-ghost px-4 py-2.5"}
+              onClick={() => switchMode("login")}
+            >
+              تسجيل الدخول
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "register"}
+              className={mode === "register" ? "btn-cine px-4 py-2.5" : "btn-ghost px-4 py-2.5"}
+              onClick={() => switchMode("register")}
+            >
+              حساب جديد
+            </button>
+          </div>
+        )}
+
+        {mode === "verify" && (
+          <div className="mb-5">
+            <h2 className="text-2xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+              تحقق من إيميلك 📩
+            </h2>
+            {sent ? (
+              <p className="mt-2 leading-relaxed" style={{ color: "var(--dim)" }}>
+                أرسلنا رمز تحقق من ٦ أرقام إلى <strong dir="ltr">{email.trim()}</strong>. الرمز صالح
+                ١٥ دقيقة، وقد يصل خلال دقائق — شيّك على البريد الوارد والمزعج.
+              </p>
+            ) : (
+              <p className="mt-2 leading-relaxed" style={{ color: "#e0655a" }}>
+                تعذّر بدء إرسال رمز التحقق إلى <strong dir="ltr">{email.trim()}</strong> حاليًا،
+                فالرمز لم يصلك بعد. جرّب إعادة الإرسال بعد دقيقة، وإذا استمرت المشكلة تواصل مع
+                مالك الموقع عشان يربط إيميل الإرسال.
+              </p>
+            )}
+          </div>
+        )}
+
+        {mode === "recover" && (
+          <div className="mb-5">
+            <h2 className="text-2xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+              نسيت كلمة المرور؟ 🔑
+            </h2>
+            <p className="mt-2 leading-relaxed" style={{ color: "var(--dim)" }}>
+              استعد حسابك نفسه — باقتك ومكتبتك وقصصك تبقى مثل ما هي.
+            </p>
+            <div className="mt-4 grid grid-cols-2 gap-2" role="tablist" aria-label="طريقة استعادة كلمة المرور">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={recoverBy === "email"}
+                className={recoverBy === "email" ? "btn-cine px-4 py-2.5" : "btn-ghost px-4 py-2.5"}
+                onClick={() => {
+                  setRecoverBy("email");
+                  setError("");
+                }}
+              >
+                بالإيميل
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={recoverBy === "code"}
+                className={recoverBy === "code" ? "btn-cine px-4 py-2.5" : "btn-ghost px-4 py-2.5"}
+                onClick={() => {
+                  setRecoverBy("code");
+                  setError("");
+                }}
+              >
+                برمز الاستعادة
+              </button>
+            </div>
+            {recoverBy === "code" && (
+              <p className="mt-3 leading-relaxed" style={{ color: "var(--dim)" }}>
+                رمز الاستعادة هو الرمز اللي حفظته من حسابك، أو اللي أعطاك إياه مالك الموقع. يُستخدم
+                مرة واحدة فقط.
+              </p>
+            )}
+          </div>
+        )}
 
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            validate();
+            submit();
           }}
           className="space-y-4"
         >
@@ -445,37 +663,71 @@ function AuthScreen({
               />
             </div>
           )}
-          <div>
-            <label htmlFor="username" className="mb-1 block font-semibold">
-              اسم المستخدم
-            </label>
-            <input
-              id="username"
-              {...FIELDS.register.username}
-              className="field"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="مثال: moath"
-              autoComplete="username"
-              dir="ltr"
-              style={{ textAlign: "left" }}
-            />
-          </div>
-          <div>
-            <label htmlFor="password" className="mb-1 block font-semibold">
-              كلمة المرور
-            </label>
-            <input
-              id="password"
-              {...FIELDS.register.password}
-              type="password"
-              className="field"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="٦ أحرف على الأقل"
-              autoComplete={mode === "register" ? "new-password" : "current-password"}
-            />
-          </div>
+
+          {(mode === "login" || mode === "register" || mode === "recover") && (
+            <div>
+              <label htmlFor="username" className="mb-1 block font-semibold">
+                {mode === "recover" && recoverBy === "code"
+                  ? "اسم المستخدم"
+                  : mode === "register"
+                    ? "اسم المستخدم"
+                    : "اسم المستخدم أو الإيميل"}
+              </label>
+              <input
+                id="username"
+                {...FIELDS.login.username}
+                className="field"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="مثال: moath"
+                autoComplete="username"
+                dir="ltr"
+                style={{ textAlign: "left" }}
+              />
+            </div>
+          )}
+
+          {mode === "register" && (
+            <div>
+              <label htmlFor="email" className="mb-1 block font-semibold">
+                الإيميل
+              </label>
+              <input
+                id="email"
+                {...FIELDS.register.email}
+                type="email"
+                className="field"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="example@mail.com"
+                autoComplete="email"
+                dir="ltr"
+                style={{ textAlign: "left" }}
+              />
+              <p className="mt-1 text-sm" style={{ color: "var(--dim)" }}>
+                بيوصلك رمز تحقق على الإيميل لإتمام التسجيل، وتقدر تستعيد به كلمة المرور إذا نسيتها.
+              </p>
+            </div>
+          )}
+
+          {(mode === "login" || mode === "register") && (
+            <div>
+              <label htmlFor="password" className="mb-1 block font-semibold">
+                كلمة المرور
+              </label>
+              <input
+                id="password"
+                {...FIELDS.login.password}
+                type="password"
+                className="field"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="٦ أحرف على الأقل"
+                autoComplete={mode === "register" ? "new-password" : "current-password"}
+              />
+            </div>
+          )}
+
           {mode === "register" && (
             <div>
               <label htmlFor="inviteCode" className="mb-1 block font-semibold">
@@ -493,18 +745,153 @@ function AuthScreen({
               />
             </div>
           )}
+
+          {(mode === "verify" || (mode === "recover" && (recoverBy === "code" || resetSent))) && (
+            <div>
+              <label htmlFor="code" className="mb-1 block font-semibold">
+                {mode === "verify"
+                  ? "رمز التحقق"
+                  : recoverBy === "code"
+                    ? "رمز الاستعادة"
+                    : "رمز الاستعادة من الإيميل"}
+              </label>
+              {mode === "recover" && recoverBy === "code" ? (
+                <input
+                  id="code"
+                  {...FIELDS.resetPasswordWithRecoveryCode.code}
+                  className="field text-center text-xl font-bold tracking-[0.3em]"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  placeholder="XXXX-XXXX-XXXX-XXXX"
+                  autoComplete="one-time-code"
+                  dir="ltr"
+                />
+              ) : (
+                <input
+                  id="code"
+                  {...FIELDS.verifyRegistration.code}
+                  className="field text-center text-xl font-bold tracking-[0.3em]"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  placeholder="٦ أرقام"
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  dir="ltr"
+                />
+              )}
+            </div>
+          )}
+
+          {mode === "recover" && (recoverBy === "code" || resetSent) && (
+            <>
+              <div>
+                <label htmlFor="newPassword" className="mb-1 block font-semibold">
+                  كلمة المرور الجديدة
+                </label>
+                <input
+                  id="newPassword"
+                  {...FIELDS.resetPasswordWithEmailCode.newPassword}
+                  type="password"
+                  className="field"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="٦ أحرف على الأقل"
+                  autoComplete="new-password"
+                />
+              </div>
+              <div>
+                <label htmlFor="confirmPassword" className="mb-1 block font-semibold">
+                  تأكيد كلمة المرور الجديدة
+                </label>
+                <input
+                  id="confirmPassword"
+                  type="password"
+                  className="field"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="اكتبها مرة ثانية"
+                  autoComplete="new-password"
+                />
+              </div>
+            </>
+          )}
+
+          {info && (
+            <p role="status" className="rounded-xl px-4 py-2.5" style={{ background: "var(--input-bg)", color: "var(--text)" }}>
+              {info}
+            </p>
+          )}
           {error && (
-            <p role="alert" className="rounded-xl bg-red-500/15 px-4 py-2.5 text-red-600 dark:text-red-300" style={{ color: "#e0655a" }}>
+            <p role="alert" className="rounded-xl bg-red-500/15 px-4 py-2.5" style={{ color: "#e0655a" }}>
               {error}
             </p>
           )}
-          <button type="submit" className="btn-cine w-full px-6 py-3.5 text-lg" disabled={submit.isPending}>
-            {submit.isPending
+
+          <button type="submit" className="btn-cine w-full px-6 py-3.5 text-lg" disabled={busy}>
+            {busy
               ? "لحظة…"
               : mode === "register"
-                ? "أنشئ حسابي وابدأ الحكاية"
-                : "ادخل إلى مكتبتك"}
+                ? "أرسل رمز التحقق إلى إيميلي"
+                : mode === "verify"
+                  ? "تحقق وأنشئ حسابي"
+                  : mode === "recover"
+                    ? recoverBy === "email" && !resetSent
+                      ? "أرسل رمز الاستعادة إلى إيميلي"
+                      : "غيّر كلمة المرور وادخل"
+                    : "ادخل إلى مكتبتك"}
           </button>
+
+          {mode === "login" && (
+            <p className="text-center">
+              <button
+                type="button"
+                className="font-semibold underline"
+                style={{ color: "var(--accent)" }}
+                onClick={() => switchMode("recover")}
+              >
+                نسيت كلمة المرور؟
+              </button>
+            </p>
+          )}
+          {mode === "verify" && (
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                className="btn-ghost px-5 py-2.5"
+                disabled={busy || resendIn > 0}
+                onClick={() => {
+                  setError("");
+                  setInfo("");
+                  resend.mutate();
+                }}
+              >
+                {resendIn > 0 ? `إعادة إرسال الرمز بعد ${fmt(resendIn)} ثانية` : "إعادة إرسال الرمز"}
+              </button>
+              <button
+                type="button"
+                className="font-semibold underline"
+                style={{ color: "var(--accent)" }}
+                onClick={() => switchMode("register")}
+              >
+                غيّر الإيميل أو البيانات
+              </button>
+            </div>
+          )}
+          {mode === "recover" && (
+            <p className="text-center">
+              <button
+                type="button"
+                className="font-semibold underline"
+                style={{ color: "var(--accent)" }}
+                onClick={() => {
+                  setResetSent(false);
+                  switchMode("login");
+                }}
+              >
+                رجوع لتسجيل الدخول
+              </button>
+            </p>
+          )}
         </form>
       </section>
     </main>
@@ -528,18 +915,21 @@ export interface CreatePayload {
   buildMode: "full" | "chapters";
   showFaces: boolean;
   group: boolean;
+  language: Lang;
   characters: CharacterDraft[];
 }
 
 function CreateStudio({
   token,
   user,
+  lang,
   busy,
   onCreate,
   onNeedNames,
 }: {
   token: string;
   user: User;
+  lang: Lang;
   busy: boolean;
   onCreate: (payload: CreatePayload) => void;
   onNeedNames: (payload: CreatePayload) => void;
@@ -553,6 +943,8 @@ function CreateStudio({
   const [buildMode, setBuildMode] = useState<"full" | "chapters">("full");
   const [showFaces, setShowFaces] = useState(false);
   const [group, setGroup] = useState(false);
+  const [storyLang, setStoryLang] = useState<Lang>(lang);
+  useEffect(() => setStoryLang(lang), [lang]);
   const [hero, setHero] = useState<CharacterDraft>({ name: "", description: "" });
   const [extras, setExtras] = useState<CharacterDraft[]>([]);
   const [error, setError] = useState("");
@@ -575,14 +967,15 @@ function CreateStudio({
     const keptExtras = extras.filter((c) => c.name.trim() || c.description.trim());
     const payload: CreatePayload = {
       idea: idea.trim(),
-      genre,
-      audience,
+      genre: storyLang === "en" ? (GENRE_EN[genre] ?? genre) : genre,
+      audience: storyLang === "en" ? (AUDIENCE_EN[audience] ?? audience) : audience,
       setting: setting.trim(),
       lengthTier: tier,
       targetWords,
       buildMode,
       showFaces,
       group,
+      language: storyLang,
       characters: [hero, ...keptExtras],
     };
     const missingName = payload.characters.some((c) => !c.name.trim());
@@ -659,6 +1052,42 @@ function CreateStudio({
         </div>
       </div>
 
+      <fieldset className="mt-7" data-no-translate>
+        <legend className="text-lg font-bold">{lang === "en" ? "Story language" : "لغة القصة"}</legend>
+        <div className="mt-2 grid gap-3 sm:grid-cols-2">
+          {(
+            [
+              { key: "ar" as Lang, label: "العربية", hint: lang === "en" ? "The book is written in Arabic" : "يُكتب الكتاب بالعربية" },
+              { key: "en" as Lang, label: "English", hint: lang === "en" ? "The book is written in English" : "يُكتب الكتاب بالإنجليزية" },
+            ]
+          ).map((o) => (
+            <button
+              key={o.key}
+              type="button"
+              aria-pressed={storyLang === o.key}
+              aria-label={`${lang === "en" ? "Story language" : "لغة القصة"}: ${o.label}`}
+              onClick={() => setStoryLang(o.key)}
+              className="rounded-2xl border p-4 text-start"
+              style={{
+                borderColor: storyLang === o.key ? "var(--accent)" : "var(--border)",
+                background:
+                  storyLang === o.key
+                    ? "color-mix(in srgb, var(--sea) 26%, transparent)"
+                    : "var(--input-bg)",
+                boxShadow: storyLang === o.key ? "0 0 0 2px var(--accent) inset" : undefined,
+              }}
+            >
+              <span className="block text-xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+                {o.label}
+              </span>
+              <span className="mt-1 block text-sm" style={{ color: "var(--dim)" }}>
+                {o.hint}
+              </span>
+            </button>
+          ))}
+        </div>
+      </fieldset>
+
       <fieldset className="mt-7">
         <legend className="text-lg font-bold">حجم الكتاب</legend>
         <div className="mt-2 grid gap-3 sm:grid-cols-3">
@@ -682,7 +1111,7 @@ function CreateStudio({
                 {t.label}
               </span>
               <span className="mt-1 block text-sm" style={{ color: "var(--dim)" }}>
-                من {fmt(t.min)} إلى {fmt(t.max)} كلمة
+                {`من ${fmt(t.min)} إلى ${fmt(t.max)} كلمة`}
               </span>
             </button>
           ))}
@@ -1347,12 +1776,306 @@ const PACKAGE_CARDS: {
   },
 ];
 
+function AccountSecurity({
+  token,
+  user,
+  notify,
+}: {
+  token: string;
+  user: User;
+  notify: (msg: string) => void;
+}) {
+  const queryClient = useQueryClient();
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [linkEmail, setLinkEmail] = useState("");
+  const [linkPassword, setLinkPassword] = useState("");
+  const [linkCode, setLinkCode] = useState("");
+  const [linkSent, setLinkSent] = useState(false);
+  const [recoveryPassword, setRecoveryPassword] = useState("");
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
+
+  const fail = (e: unknown) => setError(e instanceof Error ? e.message : "حدث خطأ، حاول مرة أخرى");
+  const clear = () => {
+    setError("");
+    setInfo("");
+  };
+
+  const changePassword = useMutation({
+    mutationFn: () => api.changePassword({ token, currentPassword, newPassword }),
+    onSuccess: () => {
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setInfo("تم تغيير كلمة المرور ✅ وسجّلنا خروج حسابك من كل الأجهزة الثانية");
+    },
+    onError: fail,
+  });
+  const requestLink = useMutation({
+    mutationFn: () =>
+      api.requestLinkEmail({ token, email: linkEmail.trim(), currentPassword: linkPassword }),
+    onSuccess: (data) => {
+      setLinkSent(true);
+      setInfo(
+        data.sent
+          ? "أرسلنا رمز تحقق إلى إيميلك، قد يصل خلال دقائق — شيّك على البريد الوارد والمزعج"
+          : "تعذّر بدء إرسال الإيميل حاليًا، جرّب إعادة الطلب بعد دقيقة أو تواصل مع مالك الموقع",
+      );
+    },
+    onError: fail,
+  });
+  const verifyLink = useMutation({
+    mutationFn: () => api.verifyLinkEmail({ token, code: linkCode.trim() }),
+    onSuccess: () => {
+      setLinkCode("");
+      setLinkPassword("");
+      setLinkSent(false);
+      setInfo("تم ربط إيميلك وتوثيقه ✅ تقدر الحين تستعيد كلمة المرور بالإيميل إذا نسيتها");
+      void queryClient.invalidateQueries({ queryKey: ["books", token] });
+      void queryClient.invalidateQueries({ queryKey: ["public", token] });
+    },
+    onError: fail,
+  });
+  const createRecovery = useMutation({
+    mutationFn: () => api.createRecoveryCode({ token, currentPassword: recoveryPassword }),
+    onSuccess: (data) => {
+      setRecoveryCode(data.code);
+      setRecoveryPassword("");
+      setInfo("هذا رمز الاستعادة الجديد. احفظه في مكان آمن — يظهر مرة واحدة فقط، وصالح ١٨٠ يومًا، وإنشاء رمز جديد يلغي القديم");
+    },
+    onError: fail,
+  });
+
+  const busy =
+    changePassword.isPending || requestLink.isPending || verifyLink.isPending || createRecovery.isPending;
+
+  return (
+    <article className="panel mt-5 p-6">
+      <h3 className="text-2xl font-bold" style={{ fontFamily: "var(--font-serif)" }}>
+        حسابي وأمانه 🔐
+      </h3>
+      <p className="mt-2 leading-relaxed" style={{ color: "var(--dim)" }}>
+        اسم المستخدم: <strong dir="ltr">{user.username}</strong>
+        {user.email ? (
+          <>
+            {" "}· الإيميل: <strong dir="ltr">{user.email}</strong>
+            {user.emailVerified ? " (موثّق ✅)" : " (غير موثّق)"}
+          </>
+        ) : (
+          <> · ما ربطت إيميلًا بعد — اربط إيميلك عشان تقدر تستعيد كلمة المرور إذا نسيتها</>
+        )}
+      </p>
+
+      {info && (
+        <p role="status" className="mt-4 rounded-xl px-4 py-2.5" style={{ background: "var(--input-bg)" }}>
+          {info}
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="mt-4 rounded-xl bg-red-500/15 px-4 py-2.5" style={{ color: "#e0655a" }}>
+          {error}
+        </p>
+      )}
+
+      <div className="mt-6 grid gap-8 lg:grid-cols-2">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            clear();
+            if (newPassword.length < 6) return setError("كلمة المرور الجديدة ٦ أحرف على الأقل");
+            if (newPassword !== confirmPassword) return setError("كلمتا المرور غير متطابقتين");
+            changePassword.mutate();
+          }}
+          className="space-y-3"
+        >
+          <h4 className="text-lg font-bold">تغيير كلمة المرور</h4>
+          <div>
+            <label htmlFor="currentPassword" className="mb-1 block font-semibold">
+              كلمة المرور الحالية
+            </label>
+            <input
+              id="currentPassword"
+              {...FIELDS.changePassword.currentPassword}
+              type="password"
+              className="field"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              autoComplete="current-password"
+            />
+          </div>
+          <div>
+            <label htmlFor="accountNewPassword" className="mb-1 block font-semibold">
+              كلمة المرور الجديدة
+            </label>
+            <input
+              id="accountNewPassword"
+              {...FIELDS.changePassword.newPassword}
+              type="password"
+              className="field"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="٦ أحرف على الأقل"
+              autoComplete="new-password"
+            />
+          </div>
+          <div>
+            <label htmlFor="accountConfirmPassword" className="mb-1 block font-semibold">
+              تأكيد كلمة المرور الجديدة
+            </label>
+            <input
+              id="accountConfirmPassword"
+              type="password"
+              className="field"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              placeholder="اكتبها مرة ثانية"
+              autoComplete="new-password"
+            />
+          </div>
+          <button type="submit" className="btn-cine px-6 py-3" disabled={busy}>
+            غيّر كلمة المرور
+          </button>
+        </form>
+
+        <div className="space-y-8">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              clear();
+              if (!linkSent) {
+                if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(linkEmail.trim()))
+                  return setError("اكتب إيميلًا صحيحًا");
+                if (!linkPassword) return setError("اكتب كلمة مرورك الحالية لتأكيد الربط");
+                requestLink.mutate();
+              } else {
+                if (!/^\d{6}$/.test(linkCode.trim())) return setError("رمز التحقق ٦ أرقام");
+                verifyLink.mutate();
+              }
+            }}
+            className="space-y-3"
+          >
+            <h4 className="text-lg font-bold">{user.email ? "تغيير الإيميل" : "ربط الإيميل"}</h4>
+            <div>
+              <label htmlFor="linkEmail" className="mb-1 block font-semibold">
+                الإيميل
+              </label>
+              <input
+                id="linkEmail"
+                {...FIELDS.requestLinkEmail.email}
+                type="email"
+                className="field"
+                value={linkEmail}
+                onChange={(e) => setLinkEmail(e.target.value)}
+                placeholder="example@mail.com"
+                autoComplete="email"
+                dir="ltr"
+                style={{ textAlign: "left" }}
+              />
+            </div>
+            <div>
+              <label htmlFor="linkPassword" className="mb-1 block font-semibold">
+                كلمة المرور الحالية
+              </label>
+              <input
+                id="linkPassword"
+                {...FIELDS.requestLinkEmail.currentPassword}
+                type="password"
+                className="field"
+                value={linkPassword}
+                onChange={(e) => setLinkPassword(e.target.value)}
+                autoComplete="current-password"
+              />
+            </div>
+            {linkSent && (
+              <div>
+                <label htmlFor="linkCode" className="mb-1 block font-semibold">
+                  رمز التحقق من الإيميل
+                </label>
+                <input
+                  id="linkCode"
+                  {...FIELDS.verifyLinkEmail.code}
+                  className="field text-center text-xl font-bold tracking-[0.3em]"
+                  value={linkCode}
+                  onChange={(e) => setLinkCode(e.target.value)}
+                  placeholder="٦ أرقام"
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  dir="ltr"
+                />
+              </div>
+            )}
+            <button type="submit" className="btn-cine px-6 py-3" disabled={busy}>
+              {linkSent ? "تحقق واربط الإيميل" : "أرسل رمز التحقق إلى الإيميل"}
+            </button>
+          </form>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              clear();
+              if (!recoveryPassword) return setError("اكتب كلمة مرورك الحالية لإنشاء رمز الاستعادة");
+              createRecovery.mutate();
+            }}
+            className="space-y-3"
+          >
+            <h4 className="text-lg font-bold">رمز الاستعادة</h4>
+            <p className="leading-relaxed" style={{ color: "var(--dim)" }}>
+              رمز احتياطي ترجع به لحسابك إذا نسيت كلمة المرور وما وصلك إيميل. يُستخدم مرة واحدة،
+              فاحفظه في مكان آمن ولا تشاركه مع أحد.
+            </p>
+            <div>
+              <label htmlFor="recoveryPassword" className="mb-1 block font-semibold">
+                كلمة المرور الحالية
+              </label>
+              <input
+                id="recoveryPassword"
+                {...FIELDS.createRecoveryCode.currentPassword}
+                type="password"
+                className="field"
+                value={recoveryPassword}
+                onChange={(e) => setRecoveryPassword(e.target.value)}
+                autoComplete="current-password"
+              />
+            </div>
+            {recoveryCode && (
+              <div className="flex flex-wrap items-center gap-2">
+                <code
+                  className="rounded-xl border px-4 py-2.5 text-lg font-bold tracking-widest"
+                  style={{ borderColor: "var(--border)", background: "var(--input-bg)" }}
+                  dir="ltr"
+                >
+                  {recoveryCode}
+                </code>
+                <button
+                  type="button"
+                  className="btn-ghost px-5 py-2.5"
+                  onClick={() => void copyText(recoveryCode, notify, "نُسخ رمز الاستعادة")}
+                >
+                  انسخ الرمز
+                </button>
+              </div>
+            )}
+            <button type="submit" className="btn-ghost px-6 py-3" disabled={busy}>
+              أنشئ رمز استعادة جديدًا
+            </button>
+          </form>
+        </div>
+      </div>
+    </article>
+  );
+}
+
 function PlanTab({
+  token,
   user,
   busy,
   onSetPlan,
   notify,
 }: {
+  token: string;
   user: User;
   busy: boolean;
   onSetPlan: (plan: Plan) => void;
@@ -1467,7 +2190,9 @@ function PlanTab({
             className="btn-cine px-5 py-2.5"
             onClick={() =>
               void copyText(
-                `تعال جرّب موقع قصص 🌊 موقع يحوّل فكرتك إلى كتاب كامل بغلاف وفصول وصور، وتقدر تقرأ قصص الجميع وتنشر قصصك. عند إنشاء حسابك حط كود دعوتي: ${user.inviteCode}`,
+                getCurrentLang() === "en"
+                  ? `Come try Story Site 🌊 It turns your idea into a complete book with a cover, chapters and illustrations, and you can read everyone's stories and publish your own. When you create your account, use my invite code: ${user.inviteCode}`
+                  : `تعال جرّب موقع قصص 🌊 موقع يحوّل فكرتك إلى كتاب كامل بغلاف وفصول وصور، وتقدر تقرأ قصص الجميع وتنشر قصصك. عند إنشاء حسابك حط كود دعوتي: ${user.inviteCode}`,
                 notify,
                 "نُسخت دعوتك، الصقها وأرسلها لأصدقائك",
               )
@@ -1477,6 +2202,8 @@ function PlanTab({
           </button>
         </div>
       </article>
+
+      <AccountSecurity token={token} user={user} notify={notify} />
 
       <p className="mt-4 text-sm" style={{ color: "var(--dim)" }}>
         ملاحظة: تفعيل الباقات حاليًا داخل الموقع مباشرة، وبوابة الدفع الحقيقية غير مربوطة بعد، فلا
@@ -1490,12 +2217,14 @@ function PlanTab({
 
 function Storyteller({
   paragraphs,
+  bookLang,
   isPro,
   onGoPlan,
   onParagraph,
   notify,
 }: {
   paragraphs: string[];
+  bookLang: Lang;
   isPro: boolean;
   onGoPlan: () => void;
   onParagraph: (idx: number | null) => void;
@@ -1547,11 +2276,11 @@ function Storyteller({
     }
     window.speechSynthesis.cancel();
     const voices = window.speechSynthesis.getVoices();
-    const arabic = voices.find((v) => v.lang.toLowerCase().startsWith("ar"));
+    const voice = voices.find((v) => v.lang.toLowerCase().startsWith(bookLang));
     paragraphs.forEach((para, i) => {
       const utter = new SpeechSynthesisUtterance(para);
-      utter.lang = arabic?.lang ?? "ar-SA";
-      if (arabic) utter.voice = arabic;
+      utter.lang = voice?.lang ?? (bookLang === "en" ? "en-US" : "ar-SA");
+      if (voice) utter.voice = voice;
       utter.rate = rate;
       utter.onstart = () => onParagraph(i);
       utter.onend = () => {
@@ -1717,7 +2446,9 @@ function GroupPanel({
           className="btn-ghost px-4 py-2"
           onClick={() =>
             void copyText(
-              `تعال نكتب كتابًا جماعيًا معًا في موقع قصص 👥 ادخل مكتبتك وحط كود دعوة المجموعة: ${data?.code || book.groupCode}`,
+              getCurrentLang() === "en"
+                ? `Come write a group book with me on Story Site 👥 Open your library and enter the group invite code: ${data?.code || book.groupCode}`
+                : `تعال نكتب كتابًا جماعيًا معًا في موقع قصص 👥 ادخل مكتبتك وحط كود دعوة المجموعة: ${data?.code || book.groupCode}`,
               notify,
               "نُسخت دعوة المجموعة، أرسلها لمن تبغاه ينضم",
             )
@@ -1881,6 +2612,7 @@ function GroupPanel({
 function WritingStudio({
   token,
   user,
+  lang,
   books,
   initialBookId,
   notify,
@@ -1888,6 +2620,7 @@ function WritingStudio({
 }: {
   token: string;
   user: User;
+  lang: Lang;
   books: Book[];
   initialBookId: number | null;
   notify: (msg: string) => void;
@@ -1900,6 +2633,8 @@ function WritingStudio({
   const [newIdea, setNewIdea] = useState("");
   const [newGenre, setNewGenre] = useState("");
   const [newGroup, setNewGroup] = useState(false);
+  const [manualLang, setManualLang] = useState<Lang>(lang);
+  useEffect(() => setManualLang(lang), [lang]);
 
   const [metaTitle, setMetaTitle] = useState("");
   const [metaSummary, setMetaSummary] = useState("");
@@ -1939,10 +2674,11 @@ function WritingStudio({
         token,
         title: newTitle.trim(),
         idea: newIdea.trim(),
-        genre: newGenre,
+        genre: manualLang === "en" ? (GENRE_EN[newGenre] ?? newGenre) : newGenre,
         audience: "",
         setting: "",
         group: newGroup,
+        language: manualLang,
       }),
     onSuccess: (data) => {
       setNewTitle("");
@@ -2015,6 +2751,7 @@ function WritingStudio({
         draft: chContent,
         question: mode === "ask" ? question.trim() : "",
         mode,
+        language: book?.language ?? manualLang,
       }),
     onSuccess: (data, mode) => {
       setAnswer(data.answer);
@@ -2126,6 +2863,26 @@ function WritingStudio({
             onChange={(e) => setNewIdea(e.target.value)}
             placeholder="اكتب فكرتك هنا، ومساعد الذكاء بيقرأها إذا سألته عنها"
           />
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2" data-no-translate>
+          <span className="font-semibold">{lang === "en" ? "Story language" : "لغة القصة"}</span>
+          {(
+            [
+              { key: "ar" as Lang, label: "العربية" },
+              { key: "en" as Lang, label: "English" },
+            ]
+          ).map((o) => (
+            <button
+              key={o.key}
+              type="button"
+              aria-pressed={manualLang === o.key}
+              aria-label={`${lang === "en" ? "Story language" : "لغة القصة"}: ${o.label}`}
+              className={manualLang === o.key ? "btn-cine px-5 py-2" : "btn-ghost px-5 py-2"}
+              onClick={() => setManualLang(o.key)}
+            >
+              {o.label}
+            </button>
+          ))}
         </div>
         <label className="mt-3 flex cursor-pointer items-center gap-3">
           <input
@@ -2285,7 +3042,13 @@ function WritingStudio({
           </div>
 
           <div className="mt-3 flex flex-wrap gap-2" aria-label="أدوات الكتابة">
-            <button type="button" className="btn-ghost px-4 py-2" onClick={() => insertSnippet("\n\n«»")}>
+            <button
+              type="button"
+              className="btn-ghost px-4 py-2"
+              onClick={() =>
+                insertSnippet((book?.language ?? manualLang) === "en" ? '\n\n""' : "\n\n«»")
+              }
+            >
               « حوار »
             </button>
             <button type="button" className="btn-ghost px-4 py-2" onClick={() => insertSnippet("\n\n")}>
@@ -2421,7 +3184,14 @@ function WritingStudio({
                 .map((para) => para.trim())
                 .filter(Boolean)
                 .map((para, i) => (
-                  <p key={i} className={para.startsWith("«") ? "dialogue" : undefined}>
+                  <p
+                    key={i}
+                    className={
+                      para.startsWith("«") || para.startsWith('"') || para.startsWith("“")
+                        ? "dialogue"
+                        : undefined
+                    }
+                  >
                     {para}
                   </p>
                 ))}
@@ -2572,7 +3342,7 @@ function Reader({
       setPdfProgress("نجهّز ملف PDF…");
       const full = await api.getBookFull({ token, bookId });
       const blob = await buildBookPdf(
-        full.book,
+        { ...full.book, language: full.book.language },
         full.chapters,
         user.plan !== "free",
         (done, total) => setPdfProgress(`نجهّز PDF… صفحة ${fmt(done)} من حوالي ${fmt(total)}`),
@@ -2751,7 +3521,7 @@ function Reader({
                       {book.published
                         ? `ظاهرة في «اكتشف القصص» · 👁 ${fmt(book.views)} مشاهدة · 📖 ${fmt(book.reads)} قراءة${
                             book.boosted && book.boostUntil
-                              ? ` · مروّجة ⭐ حتى ${new Date(book.boostUntil).toLocaleDateString("ar-EG")}`
+                              ? ` · مروّجة ⭐ حتى ${new Date(book.boostUntil).toLocaleDateString(getCurrentLang() === "en" ? "en-US" : "ar-EG")}`
                               : ""
                           }`
                         : user.plan === "pro"
@@ -2915,6 +3685,7 @@ function Reader({
               )}
 
               <Storyteller
+                bookLang={book.language}
                 paragraphs={chapter.content
                   .split(/\n\s*\n/)
                   .map((para) => para.trim())
@@ -2955,7 +3726,11 @@ function Reader({
                     .map((para, i) => (
                       <p
                         key={i}
-                        className={para.startsWith("«") ? "dialogue" : undefined}
+                        className={
+                          para.startsWith("«") || para.startsWith('"') || para.startsWith("“")
+                            ? "dialogue"
+                            : undefined
+                        }
                         style={
                           spokenIdx === i
                             ? {
@@ -3074,7 +3849,16 @@ export function App() {
     const hour = new Date().getHours();
     return hour >= 6 && hour < 18 ? "day" : "night";
   });
-  const [quote] = useState(pickQuote);
+  const [lang, setLang] = useState<Lang>(() =>
+    localStorage.getItem("qss-lang") === "en" ? "en" : "ar",
+  );
+  useInterfaceTranslation(lang);
+  useEffect(() => {
+    localStorage.setItem("qss-lang", lang);
+  }, [lang]);
+  const [quoteState, setQuoteState] = useState(() => ({ lang, quote: pickQuote(lang) }));
+  if (quoteState.lang !== lang) setQuoteState({ lang, quote: pickQuote(lang) });
+  const quote = quoteState.quote;
   const [token, setToken] = useState<string | null>(() => localStorage.getItem("qss-token"));
   const [tab, setTab] = useState<"create" | "library" | "discover" | "writing" | "plan">("create");
   const [writingBookId, setWritingBookId] = useState<number | null>(null);
@@ -3189,6 +3973,7 @@ export function App() {
         audience: payload.audience,
         setting: payload.setting,
         characters: payload.characters,
+        language: payload.language,
       });
       setPending({ payload, sets });
       setNotice("");
@@ -3254,6 +4039,18 @@ export function App() {
     queryClient.clear();
   };
 
+  const langToggle = (
+    <button
+      type="button"
+      className="btn-ghost px-4 py-2"
+      data-no-translate
+      aria-label={lang === "en" ? "Switch language to Arabic" : "Switch language to English"}
+      onClick={() => setLang(lang === "en" ? "ar" : "en")}
+    >
+      🌐 {lang === "en" ? "العربية" : "English"}
+    </button>
+  );
+
   const themeToggle = (
     <button
       type="button"
@@ -3267,8 +4064,8 @@ export function App() {
 
   return (
     <div
-      dir="rtl"
-      lang="ar"
+      dir={lang === "en" ? "ltr" : "rtl"}
+      lang={lang}
       className={theme === "night" ? "theme-night" : "theme-day"}
       style={{ minHeight: "100vh", background: "var(--bg)", color: "var(--text)" }}
     >
@@ -3277,7 +4074,10 @@ export function App() {
 
       {!token || !user ? (
         <>
-          <div className="relative z-10 flex justify-start px-4 pt-4">{themeToggle}</div>
+          <div className="relative z-10 flex justify-start gap-2 px-4 pt-4">
+            {themeToggle}
+            {langToggle}
+          </div>
           {token && booksQuery.isPending ? (
             <p className="ink-pulse relative z-10 py-24 text-center text-xl">نفتح مكتبتك…</p>
           ) : (
@@ -3364,6 +4164,7 @@ export function App() {
                 </span>
               )}
               {themeToggle}
+              {langToggle}
               <span className="hidden font-semibold sm:inline">
                 أهلًا {user.displayName}
               </span>
@@ -3420,6 +4221,7 @@ export function App() {
                   <CreateStudio
                     token={token}
                     user={user}
+                    lang={lang}
                     busy={creating || suggesting}
                     onCreate={(p) => void handleCreate(p)}
                     onNeedNames={(p) => void handleNeedNames(p)}
@@ -3449,6 +4251,7 @@ export function App() {
                   <WritingStudio
                     token={token}
                     user={user}
+                    lang={lang}
                     books={books}
                     initialBookId={writingBookId}
                     notify={setNotice}
@@ -3473,6 +4276,7 @@ export function App() {
                   ))}
                 {tab === "plan" && (
                   <PlanTab
+                    token={token}
                     user={user}
                     busy={setPlan.isPending}
                     onSetPlan={(p) => setPlan.mutate(p)}
@@ -3484,6 +4288,15 @@ export function App() {
           )}
         </div>
       )}
+
+      <footer
+        className="pb-safe relative z-10 px-4 pt-2 pb-6 text-center"
+        style={{ color: "var(--dim)" }}
+      >
+        <p className="text-sm font-semibold" style={{ fontFamily: "var(--font-serif)" }}>
+          تطوير: معاذ سلامه
+        </p>
+      </footer>
 
       {pending && (
         <NameSuggestions

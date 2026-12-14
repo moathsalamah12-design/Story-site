@@ -7,6 +7,11 @@ export const users = sqliteTable("users", {
   passwordHash: text("password_hash").notNull(),
   salt: text("salt").notNull(),
   plan: text("plan", { enum: ["free", "plus", "pro"] }).notNull().default("free"),
+  // Required for new registrations (verified by an emailed code). Nullable
+  // only so accounts created before email registration keep working; they
+  // can link and verify an email from inside the account.
+  email: text("email").unique(),
+  emailVerifiedAt: integer("email_verified_at", { mode: "timestamp_ms" }),
   points: integer("points").notNull().default(0),
   inviteCode: text("invite_code").unique(),
   invitedBy: integer("invited_by"),
@@ -18,6 +23,47 @@ export const sessions = sqliteTable("sessions", {
   userId: integer("user_id").notNull(),
   tokenHash: text("token_hash").notNull().unique(),
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// One-time password-recovery codes. Only the SHA-256 hash of the code is
+// stored; the code itself is shown once to the account owner (or delivered
+// by the site owner for a locked-out account) and never written in code.
+export const recoveryCodes = sqliteTable("recovery_codes", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  userId: integer("user_id").notNull(),
+  codeHash: text("code_hash").notNull().unique(),
+  attempts: integer("attempts").notNull().default(0),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  usedAt: integer("used_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// A registration waiting for its emailed verification code. The account is
+// only created once the code is entered correctly.
+export const pendingRegistrations = sqliteTable("pending_registrations", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  username: text("username").notNull().unique(),
+  displayName: text("display_name").notNull(),
+  email: text("email").notNull().unique(),
+  passwordHash: text("password_hash").notNull(),
+  salt: text("salt").notNull(),
+  inviteCode: text("invite_code").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// Short-lived 6-digit codes emailed for registration, email linking, and
+// password reset. Only the SHA-256 hash is stored.
+export const emailCodes = sqliteTable("email_codes", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  purpose: text("purpose", { enum: ["register", "link", "reset"] }).notNull(),
+  email: text("email").notNull(),
+  userId: integer("user_id"),
+  pendingId: integer("pending_id"),
+  codeHash: text("code_hash").notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  lastSentAt: integer("last_sent_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
@@ -35,6 +81,7 @@ export const books = sqliteTable("books", {
   minWords: integer("min_words").notNull(),
   maxWords: integer("max_words").notNull(),
   buildMode: text("build_mode", { enum: ["full", "chapters"] }).notNull(),
+  language: text("language", { enum: ["ar", "en"] }).notNull().default("ar"),
   showFaces: integer("show_faces").notNull().default(0),
   charactersJson: text("characters_json").notNull().default("[]"),
   outlineJson: text("outline_json").notNull().default("[]"),

@@ -22,7 +22,7 @@
   --text-5xl: 48px;
   --text-5xl--line-height: 52px;
   --font-sans: "IBM Plex Sans Arabic", system-ui, sans-serif;
-  --font-serif: "Amiri", "Traditional Arabic", serif;
+  --font-serif: "Amiri", Georgia, "Times New Roman", "Traditional Arabic", serif;
 }
 
 /* ---------- cinematic sea (night) / sky (day) ---------- */
@@ -323,4 +323,12 @@ body {
   input:not([type="checkbox"], [type="radio"]) {
     min-height: 2.25rem;
   }
+}
+
+/* ---------- English (LTR) interface ---------- */
+[dir="ltr"] .text-right {
+  text-align: left;
+}
+[dir="ltr"] .reader-text p.dialogue {
+  text-align: left;
 }
